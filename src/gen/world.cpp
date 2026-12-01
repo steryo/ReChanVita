@@ -1,4 +1,7 @@
 #include "common.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#endif
 #include "ai/activezn.h"
 #include "ai/generator.h"
 #include "ai/obstacle.h"
@@ -4302,10 +4305,15 @@ void World::DrawEverythingHandler(const LVector* playerPos) {
                                                 (f32)(localPos.z - entry.block->posZ));
 #endif
                 ComEffect_BeginLateRenderQueue(static_cast<s32>(bn));
-                DrawEntityList(g_ai->humanoidList, bn, vramHandle);
-                DrawEntityList(g_ai->inactivePickupList, bn, vramHandle);
-                DrawEntityList(g_ai->pickupList, bn, vramHandle);
-                DrawEntityList(g_ai->moveList, bn, vramHandle);
+                {
+#if defined(RC_PLATFORM_VITA)
+                    VitaPerfScope perf(kVitaZoneEntities);
+#endif
+                    DrawEntityList(g_ai->humanoidList, bn, vramHandle);
+                    DrawEntityList(g_ai->inactivePickupList, bn, vramHandle);
+                    DrawEntityList(g_ai->pickupList, bn, vramHandle);
+                    DrawEntityList(g_ai->moveList, bn, vramHandle);
+                }
                 ComEffect_EndLateRenderQueue();
 #if MODERN_GRAPHICS
                 ShadowCSM::SetCasterWorldOffset(0.0f, 0.0f, 0.0f);
@@ -4322,7 +4330,12 @@ void World::DrawEverythingHandler(const LVector* playerPos) {
             p3d::context->SetReceiveShadows(true);
 #endif
             p3d::context->SetWorldMatrix(blockBaseWorld);
-            entry.block->Draw(&localPos);
+            {
+#if defined(RC_PLATFORM_VITA)
+                VitaPerfScope perf(kVitaZoneBlocks);
+#endif
+                entry.block->Draw(&localPos);
+            }
 #if MODERN_GRAPHICS
             p3d::context->SetReceiveShadows(false);
 #endif

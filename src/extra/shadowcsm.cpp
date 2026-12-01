@@ -406,7 +406,10 @@ void ShadowCSM::SetQuality(ShadowQuality quality) {
         quality = SHADOW_QUALITY_OFF;
     }
 
-#if defined(RC_PLATFORM_SWITCH)
+#if defined(RC_PLATFORM_SWITCH) || defined(RC_PLATFORM_VITA)
+    // Vita: same, plus each cascade would be a separate sceGxm scene and an
+    // 8-tap PCF per pixel per cascade, far past a 16.6 ms frame on SGX543MP4.
+    //
     // Shadows are force-disabled on Switch, regardless of the persisted
     // setting or menu selection. The cascade shadow map is by far the
     // newest/heaviest 3D subsystem: per-cascade depth + R32UI instance-id

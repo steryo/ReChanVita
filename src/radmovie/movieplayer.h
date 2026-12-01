@@ -1,7 +1,16 @@
 #pragma once
 #include "core.h"
 
+// Movie frames are demuxed and decoded on a worker thread (Vita: core 2) and
+// only uploaded on the render thread. See DecodeWorker in movieplayer.cpp.
+#if defined(RC_PLATFORM_VITA)
+#define MOVIE_DECODE_THREAD 1
+#else
+#define MOVIE_DECODE_THREAD 0
+#endif
+
 class tTexture;
+class ccFile;
 class pddiRenderTarget;
 class pddiBaseShader;
 
@@ -28,7 +37,7 @@ public:
     bool IsFinished() const { return finished; }
 
     // Check if a movie file is currently open.
-    bool IsOpen() const { return fileData != nullptr; }
+    bool IsOpen() const { return file != nullptr; }
 
     // Playback frame rate (computed from sector interleave)
     f32 GetFrameRate() const { return (f32)(1.0 / frameInterval); }
@@ -72,7 +81,23 @@ private:
 
     // Video decoding (MDEC)
     void DecodeVideoFrame(const u8* demuxData, u32 demuxSize, u16 width, u16 height,
-                          u16 quantScale, u16 version);
+                          u16 quantScale, u16 version, u32* target);
+
+    // Frame pipeline: demux (file -> demuxBuffer), decode (-> RGBA), upload.
+    bool DemuxNextFrame();
+    void DecodeCollectedFrame(u32* target);
+    void UploadFrame(const u32* rgba, u16 width, u16 height);
+    f64 ioSeconds = 0.0;      // sector read time, accumulated by whoever owns the file
+    u16 shownWidth = 0;       // size of the uploaded frame (render thread's copy;
+    u16 shownHeight = 0;      // frameWidth/Height belong to the demux side)
+
+#if MOVIE_DECODE_THREAD
+    struct DecodeWorker;
+    DecodeWorker* worker = nullptr;
+    void DecodeThreadMain();
+    void StartDecodeThread();
+    void StopDecodeThread();
+#endif
 
     // Bitstream reader for compressed data
     struct BitReader {
@@ -104,11 +129,21 @@ private:
     // XA ADPCM audio
     void DecodeXAAudio(const u8* sectorData, u8 codingInfo);
 
-    // State
-    u8* fileData = nullptr;
+    // State. The file is streamed: only a window of kWindowSectors sectors is in
+    // memory. Reading whole .STR files (tens of MiB) at once ran the Vita's
+    // 128 MiB heap out of memory when the intro movie opened (bad_alloc).
+    static constexpr u32 kWindowSectors = 64;   // 146 KiB at 2336 B/sector
+    ccFile* file = nullptr;
+    u8* sectorWindow = nullptr;
+    u32 windowFirst = 0;      // first sector held in sectorWindow
+    u32 windowCount = 0;      // sectors held (0 = empty)
     u32 fileSize = 0;
     u32 sectorCount = 0;
     u32 currentSector = 0;
+
+    // Pointer to sector `index`, valid until the next GetSector call.
+    // nullptr past the end or on a read error.
+    const u8* GetSector(u32 index);
 
     // Current frame assembly
     u8* demuxBuffer = nullptr;    // assembled frame data
@@ -136,10 +171,19 @@ private:
     pddiBaseShader*   upscaleShader = nullptr;
 #endif
 
-    // Audio state
-    s16* audioPCM = nullptr;
-    u32 audioPCMSize = 0;         // total allocated frames
-    u32 audioPCMWritten = 0;      // frames written so far
+    // Audio state. Open() decodes all XA audio into fixed-size chunks, then joins
+    // them into one exact-size buffer that AudioEngine adopts without a copy.
+    static constexpr u32 kAudioChunkSamples = 32 * 1024;   // 64 KiB of s16
+    s16* audioPCM = nullptr;      // current decode chunk, then the joined buffer
+    u32 audioPCMSize = 0;         // capacity of audioPCM in samples
+    u32 audioPCMWritten = 0;      // samples written to audioPCM
+    s16** audioChunks = nullptr;  // finished chunks during Open()
+    u32 audioChunkCount = 0;
+    u32 audioChunkCap = 0;
+    u32 audioTotalSamples = 0;    // all chunks + audioPCMWritten
+    u32 audioSample = 0;          // AudioEngine handle, released in Close()
+    void PushAudioSample(s16 v);
+    void JoinAudioChunks();
     f64 prevSample[2][2] = {};    // XA ADPCM filter state [channel][prev1/prev2]
     u32 audioSampleRate = 37800;
     u32 audioChannels = 1;        // 1=mono, 2=stereo

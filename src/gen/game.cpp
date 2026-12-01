@@ -65,6 +65,9 @@
 #endif
 
 #include "extra/shadowcsm.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#endif
 
 // Global game pointer
 Game* g_game = nullptr;
@@ -1571,6 +1574,16 @@ bool Game::gsPlayState(Game* game) {
         return true;
     }
 
+    // Start seen on ANY logic step of this frame. The pause gate below runs
+    // once per frame and used to read only the last step's controlVal. Start
+    // is a one-shot button (state set on the press edge, cleared on read), so
+    // below ~60 fps, with several steps per frame, a press landed on an
+    // earlier step and the gate never saw it: on Vita at 14 fps the pause
+    // menu opened about once and then "stopped working" (2026-11-28 logs).
+    u32 startThisFrame = 0;
+#if defined(RC_PLATFORM_VITA)
+    const unsigned long long perfLogicStart = VitaPerfNowUs();
+#endif
     for (s32 i = 0; i < logicSteps; ++i) {
         if (g_inputManager) {
             g_inputManager->CommitHostPads();
@@ -1578,6 +1591,7 @@ bool Game::gsPlayState(Game* game) {
             for (s16 padIndex = 0; padIndex < 2; ++padIndex) {
                 game->controlVal[padIndex] = g_inputManager->GetControlVal((u16)padIndex);
             }
+            startThisFrame |= game->controlVal[0] & PsxPad::Start;
         }
 
         if (g_time) {
@@ -1588,11 +1602,14 @@ bool Game::gsPlayState(Game* game) {
         jcsUpdateDialogCD();
         AdvanceGameplayAnimationOneTick();
     }
+#if defined(RC_PLATFORM_VITA)
+    VitaPerfLogic(VitaPerfNowUs() - perfLogicStart, logicSteps);
+#endif
 
     // PSX pause gate: director script must be idle. Keep this on logic ticks only.
     if (logicSteps > 0 && game->state == GameState::Play) {
         s32 canPause = (!g_director || g_director->scriptState == 0);
-        if (canPause && (game->controlVal[0] & PsxPad::Start) != 0) {
+        if (canPause && startThisFrame != 0) {
 #if CUSTOM_MENU
             {
                 World* world = game->GetWorld();
@@ -1605,6 +1622,12 @@ bool Game::gsPlayState(Game* game) {
             game->SetState(GameState::Menu);
             Shock(ShockEnum::SHOCK_CLEAR);
         }
+#if defined(RC_PLATFORM_VITA)
+        else if (startThisFrame != 0) {
+            LOG_ALWAYS("[input] pause gate saw Start but canPause=0 (scriptState=%d)",
+                       g_director ? (int)g_director->scriptState : -1);
+        }
+#endif
     }
 
     if (g_display && g_display->GetCamera()) {
@@ -1616,6 +1639,9 @@ bool Game::gsPlayState(Game* game) {
     // PSX: CInteractiveMusicController::Think (MSCCTRLR.CPP:56) - per-frame FAG song switching.
     InteractiveMusicControllerThink();
 
+#if defined(RC_PLATFORM_VITA)
+    VitaPerfDrawBegin();
+#endif
     ProcessHandlerList(game->handlerSet2.handlerList);
     return true;
 #else

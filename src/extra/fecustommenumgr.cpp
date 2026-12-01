@@ -607,7 +607,7 @@ void feCustomMenuMgr::BuildPages() {
     SetEntries(feOpts, {
         Button("FE_CTL", EntryEvent_GoPage, MenuPage_Controller),
         // Key Bindings is a keyboard-remapping page; no console has a keyboard.
-#if !defined(RC_PLATFORM_SWITCH)
+#if !defined(RC_PLATFORM_SWITCH) && !defined(RC_PLATFORM_VITA)
         Button("FE_KBD", EntryEvent_GoPage, MenuPage_KeyBindings),
 #endif
         Button("FE_DIS", EntryEvent_GoPage, MenuPage_Display),
@@ -641,18 +641,18 @@ void feCustomMenuMgr::BuildPages() {
 
     auto& feDisplay = AddPage(MenuPage_Display, "FE_DIS", "Menu_GameOption", MenuPage_Options, 2, false, -1, -1);
     SetEntries(feDisplay, {
-#if !defined(RC_PLATFORM_SWITCH)
+#if !defined(RC_PLATFORM_SWITCH) && !defined(RC_PLATFORM_VITA)
         List("FE_RES", EntryBinding_DisplayResolution, 1, 0, 64),
         List("FE_FSC", EntryBinding_DisplayScreenMode, 1, 0, 2),
 #endif
         Toggle("FE_VYS", EntryBinding_DisplayVsync),
-#if HIGH_FPS_PLAY_PRESENTATION
+#if HIGH_FPS_PLAY_PRESENTATION && !defined(RC_PLATFORM_VITA)   // Vita: locked to 60
         List("FE_FPS", EntryBinding_DisplayFrameRate, 1, 0, 3),
 #endif
-#if !defined(RC_PLATFORM_SWITCH)
+#if !defined(RC_PLATFORM_SWITCH) && !defined(RC_PLATFORM_VITA)
         List("FE_MSA", EntryBinding_DisplayMsaa, 1, 0, 4),
 #endif
-#if MODERN_GRAPHICS && !defined(RC_PLATFORM_SWITCH)
+#if MODERN_GRAPHICS && !defined(RC_PLATFORM_SWITCH) && !defined(RC_PLATFORM_VITA)
         List("FE_DSH", EntryBinding_DisplayShadowQuality, 1, 0, 4),
 #endif
         List("FE_LNG", EntryBinding_Language, 1, 0, (s32)NumLanguages - 1),
@@ -962,12 +962,14 @@ bool feCustomMenuMgr::EnsureTitleScreenEffects(f32 drawW, f32 drawH) {
         return false;
     }
 
+#if !defined(RC_PLATFORM_VITA)
     if (!m_titleScreenGlowShader) {
         m_titleScreenGlowShader = p3d::device->NewShader("glow");
     }
     if (!m_titleScreenGodRaysShader) {
         m_titleScreenGodRaysShader = p3d::device->NewShader("godrays");
     }
+#endif
     if (!m_titleScreenCompositeShader) {
         m_titleScreenCompositeShader = p3d::device->NewShader("simple");
     }
@@ -977,19 +979,30 @@ bool feCustomMenuMgr::EnsureTitleScreenEffects(f32 drawW, f32 drawH) {
     if (!m_titleDebrisDotShader) {
         m_titleDebrisDotShader = p3d::device->NewShader("dot");
     }
+#if defined(RC_PLATFORM_VITA)
+    // Vita: no glow / god rays on the title screen. Even at the 240x135 cap
+    // below, the seed + 2 glow + 2 ray passes (refreshed at 30 Hz) and the two
+    // full-screen additive composites kept the title at ~15 fps on hardware
+    // with the GPU ~60 ms per frame (2026-11-28) [GPU-bound]. The tilted
+    // logo and gold debris stay: their shaders are created above, and the
+    // caller draws them whether or not this returns true.
+    return false;
+#else
     if (!m_titleScreenGlowShader || !m_titleScreenGodRaysShader
         || !m_titleScreenCompositeShader || !m_titleScreenLogoTiltShader
         || !m_titleDebrisDotShader) {
         m_titleScreenEffectsUnavailable = true;
         return false;
     }
+#endif
 
     // The seed/glow/ray buffers are intentionally soft and never need full
     // display resolution. Preserve the splash rect's aspect while capping
     // the size.
+    const f32 kTitleFxMaxW = 960.0f, kTitleFxMaxH = 540.0f;
     const f32 targetScale = std::min(1.0f,
-                                     std::min(960.0f / std::max(drawW, 1.0f),
-                                     540.0f / std::max(drawH, 1.0f)));
+                                     std::min(kTitleFxMaxW / std::max(drawW, 1.0f),
+                                     kTitleFxMaxH / std::max(drawH, 1.0f)));
     const s32 targetW = std::max(1, (s32)(drawW * targetScale + 0.5f));
     const s32 targetH = std::max(1, (s32)(drawH * targetScale + 0.5f));
 

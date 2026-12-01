@@ -350,10 +350,11 @@ namespace p3d::io {
             return std::string(buf, len);
         }
         return {};
-#elif defined(RC_PLATFORM_SWITCH)
-        // No /proc/self/exe equivalent on Horizon OS, and this is dead code
-        // anyway: the only caller (autoupdater.cpp) is compiled out whenever
-        // RC_PLATFORM_NULL is set, which every current Switch build defines.
+#elif defined(RC_PLATFORM_SWITCH) || defined(RC_PLATFORM_VITA)
+        // No /proc/self/exe equivalent on Horizon OS or the Vita, and this is
+        // dead code anyway: the only caller (autoupdater.cpp) is compiled out
+        // whenever RC_PLATFORM_NULL is set, which every current Switch and
+        // Vita build defines.
         return {};
 #else
         char buf[PATH_MAX];

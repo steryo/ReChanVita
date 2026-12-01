@@ -20,6 +20,17 @@
 #include <cstring>
 #include <thread>
 #include <atomic>
+#elif defined(RC_PLATFORM_VITA)
+// Vita output: sceAudioOut main port (48kHz, stereo, s16) fed by a dedicated
+// kernel thread pinned to core 1. The mixer (audioCallback) is reused unchanged,
+// as on Switch. See VitaAudioThread and the RC_PLATFORM_VITA branches in
+// Init/Shutdown.
+#include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/cpu.h>
+#include <atomic>
+#include <cstring>
 #endif
 
 // Internal sample storage
@@ -780,6 +791,131 @@ static void SwitchAudioThreadFunc() {
 }
 #endif // RC_PLATFORM_SWITCH
 
+#if defined(RC_PLATFORM_VITA)
+// --- sceAudioOut output backend --------------------------------------------
+// 512 frames @ 48kHz = 10.67 ms per buffer. Smaller buffers buy no audible
+// latency here: game logic runs at 30 Hz, so sound triggers already land on
+// 33 ms steps. Larger buffers delay music fades and 3D panning updates.
+// sceAudioOutOutput blocks until the port can take the next buffer, so two
+// buffers alternate: one queued in hardware while the other is being mixed.
+static constexpr u32 kVitaAudioFrames = 512;
+static constexpr u32 kVitaAudioRate = 48000;   // the MAIN port only accepts 48 kHz
+static constexpr u32 kVitaAudioChannels = 2;
+static constexpr f64 kVitaBufferMs = 1000.0 * kVitaAudioFrames / kVitaAudioRate;
+// Per-buffer cost -> cost per 60 FPS frame (800 samples per frame vs 512 per buffer).
+static constexpr f64 kVitaBufferToFrame = (kVitaAudioRate / 60.0) / kVitaAudioFrames;
+
+alignas(64) static s16 g_vitaOut[2][kVitaAudioFrames * kVitaAudioChannels];
+alignas(64) static f32 g_vitaMix[kVitaAudioFrames * kVitaAudioChannels];
+static SceUID g_vitaThread = -1;
+static int g_vitaPort = -1;
+static std::atomic<bool> g_vitaRun{false};
+
+// Perf stats: written only by the audio thread, published once a second via
+// atomics, logged by the main thread (ServicePerfLog). The audio thread never
+// touches the log: that takes a mutex and does file I/O on the memory card,
+// and a slow card write must not be able to stall audio.
+struct VitaAudioWindow {
+    u64 mixUs = 0, convUs = 0, waitUs = 0;
+    u32 mixPeakUs = 0, buffers = 0, underruns = 0, voicesSum = 0, voicesMax = 0;
+};
+static std::atomic<u32> g_vitaReportSeq{0};
+static std::atomic<u32> g_vitaRepMixAvgUs{0}, g_vitaRepMixPeakUs{0}, g_vitaRepConvAvgUs{0},
+                        g_vitaRepWaitAvgUs{0}, g_vitaRepUnderruns{0},
+                        g_vitaRepVoicesAvg10{0}, g_vitaRepVoicesMax{0};
+
+static u32 VitaCountActiveVoices() {
+    std::lock_guard<std::mutex> lock(g_voiceMutex);
+    u32 n = 0;
+    for (u32 v = 0; v < MAX_VOICES; v++) n += g_voices[v].active ? 1u : 0u;
+    return n;
+}
+
+static int VitaAudioThread(SceSize, void*) {
+    constexpr u32 samples = kVitaAudioFrames * kVitaAudioChannels;
+    const u32 buffersPerReport = (u32)(1000.0 / kVitaBufferMs);   // ~1 s
+    VitaAudioWindow w;
+    int cur = 0;
+
+    while (g_vitaRun.load(std::memory_order_relaxed)) {
+        const u64 t0 = sceKernelGetProcessTimeWide();
+        audioCallback(nullptr, g_vitaMix, nullptr, kVitaAudioFrames);
+        const u64 t1 = sceKernelGetProcessTimeWide();
+
+        // audioCallback already clamps to [-1, 1]. Scalar on purpose for now:
+        // this is the "before" number for a NEON version.
+        s16* dst = g_vitaOut[cur];
+        for (u32 i = 0; i < samples; i++) dst[i] = (s16)(g_vitaMix[i] * 32767.0f);
+        const u64 t2 = sceKernelGetProcessTimeWide();
+
+        // Blocks until the port has room. This time is the slack: when it
+        // approaches zero, mixing no longer keeps up with playback.
+        sceAudioOutOutput(g_vitaPort, dst);
+        const u64 t3 = sceKernelGetProcessTimeWide();
+        cur ^= 1;
+
+        const u32 mixUs = (u32)(t1 - t0);
+        w.mixUs += mixUs;
+        w.convUs += t2 - t1;
+        w.waitUs += t3 - t2;
+        if (mixUs > w.mixPeakUs) w.mixPeakUs = mixUs;
+        if ((t2 - t0) > (u64)(kVitaBufferMs * 1000.0)) w.underruns++;
+        const u32 voices = VitaCountActiveVoices();
+        w.voicesSum += voices;
+        if (voices > w.voicesMax) w.voicesMax = voices;
+
+        if (++w.buffers >= buffersPerReport) {
+            g_vitaRepMixAvgUs.store((u32)(w.mixUs / w.buffers), std::memory_order_relaxed);
+            g_vitaRepMixPeakUs.store(w.mixPeakUs, std::memory_order_relaxed);
+            g_vitaRepConvAvgUs.store((u32)(w.convUs / w.buffers), std::memory_order_relaxed);
+            g_vitaRepWaitAvgUs.store((u32)(w.waitUs / w.buffers), std::memory_order_relaxed);
+            g_vitaRepUnderruns.store(w.underruns, std::memory_order_relaxed);
+            g_vitaRepVoicesAvg10.store(w.voicesSum * 10 / w.buffers, std::memory_order_relaxed);
+            g_vitaRepVoicesMax.store(w.voicesMax, std::memory_order_relaxed);
+            g_vitaReportSeq.fetch_add(1, std::memory_order_release);
+            w = VitaAudioWindow{};
+        }
+    }
+
+    // Drain with silence so the port does not replay a stale buffer on exit.
+    std::memset(g_vitaOut, 0, sizeof(g_vitaOut));
+    sceAudioOutOutput(g_vitaPort, g_vitaOut[0]);
+    return 0;
+}
+#endif // RC_PLATFORM_VITA
+
+void AudioEngine::ServicePerfLog() {
+#if defined(RC_PLATFORM_VITA)
+    static u32 lastSeq = 0;
+    const u32 seq = g_vitaReportSeq.load(std::memory_order_acquire);
+    if (seq == lastSeq) return;
+    lastSeq = seq;
+
+    const f64 mixFrameMs  = g_vitaRepMixAvgUs.load(std::memory_order_relaxed) * kVitaBufferToFrame / 1000.0;
+    const f64 peakFrameMs = g_vitaRepMixPeakUs.load(std::memory_order_relaxed) * kVitaBufferToFrame / 1000.0;
+    const f64 convFrameMs = g_vitaRepConvAvgUs.load(std::memory_order_relaxed) * kVitaBufferToFrame / 1000.0;
+    const f64 slackMs     = g_vitaRepWaitAvgUs.load(std::memory_order_relaxed) / 1000.0;
+    const u32 underruns   = g_vitaRepUnderruns.load(std::memory_order_relaxed);
+    const u32 voicesAvg10 = g_vitaRepVoicesAvg10.load(std::memory_order_relaxed);
+    const u32 voicesMax   = g_vitaRepVoicesMax.load(std::memory_order_relaxed);
+    const f64 totalMs     = mixFrameMs + convFrameMs;
+
+    // Audio is pure CPU work on core 1, so every line is [CPU-bound]; the text
+    // says whether that is a problem and what causes it.
+    if (underruns > 0) {
+        LOG_ALWAYS("[audio][CPU-bound] UNDERRUN x%u in last 1 s: mixing a %.1f ms buffer took longer than "
+                   "its playback (peak %.2f ms/frame, %u voices max). Cause: mixer on core 1 cannot keep up.",
+                   underruns, kVitaBufferMs, peakFrameMs, voicesMax);
+    }
+    LOG_ALWAYS("[audio][CPU-bound] %s core1: %.2f ms/frame avg (mix %.2f + s16 %.3f), peak %.2f, "
+               "budget 1.00 | voices avg %u.%u max %u | slack %.2f ms/buffer%s",
+               totalMs > 1.0 ? "OVER BUDGET" : "ok",
+               totalMs, mixFrameMs, convFrameMs, peakFrameMs,
+               voicesAvg10 / 10, voicesAvg10 % 10, voicesMax, slackMs,
+               totalMs > 1.0 ? " | cause: per-voice cubic resampling + mastering (biquads, tanh)" : "");
+#endif
+}
+
 // AudioEngine implementation
 
 bool AudioEngine::Init() {
@@ -861,6 +997,43 @@ bool AudioEngine::Init() {
     LOG("AudioEngine: initialized (Switch audout %u Hz, %u ch, %u frames/buf)",
         g_deviceSampleRate, g_outputChannels, frames);
     return true;
+#elif defined(RC_PLATFORM_VITA)
+    g_deviceSampleRate = kVitaAudioRate;
+    g_outputChannels = kVitaAudioChannels;
+
+    g_vitaPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, kVitaAudioFrames,
+                                     kVitaAudioRate, SCE_AUDIO_OUT_MODE_STEREO);
+    if (g_vitaPort < 0) {
+        LOG_ALWAYS("[audio] sceAudioOutOpenPort failed: 0x%08X", (unsigned)g_vitaPort);
+        return false;
+    }
+    std::memset(g_vitaOut, 0, sizeof(g_vitaOut));
+
+    // Core 1 only: the main thread (logic + draw submission) owns core 0.
+    // Priority 0x10000100 is the process default; 0x10 above it means the
+    // audio thread wins if anything else is ever scheduled on core 1.
+    // 128 KiB stack. audioCallback keeps `f32 temp[4096]` (16 KiB) on the stack
+    // for music, reserved in its frame on every call, and miniaudio's decoder
+    // goes deeper still. The first 16 KiB stack overflowed on every buffer in
+    // Vita3K (invalid writes just below the stack, then corrupted mutexes and
+    // a crash). 128 KiB is 0.03% of the 381 MiB budget.
+    g_vitaRun.store(true, std::memory_order_relaxed);
+    g_vitaThread = sceKernelCreateThread("rechan_audio", VitaAudioThread, 0x10000100 - 0x10,
+                                         128 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, nullptr);
+    if (g_vitaThread < 0 || sceKernelStartThread(g_vitaThread, 0, nullptr) < 0) {
+        LOG_ALWAYS("[audio] audio thread create/start failed: 0x%08X", (unsigned)g_vitaThread);
+        g_vitaRun.store(false, std::memory_order_relaxed);
+        if (g_vitaThread >= 0) sceKernelDeleteThread(g_vitaThread);
+        g_vitaThread = -1;
+        sceAudioOutReleasePort(g_vitaPort);
+        g_vitaPort = -1;
+        return false;
+    }
+
+    g_initialized = true;
+    LOG_ALWAYS("[audio] initialized: sceAudioOut %u Hz, %u ch, %u frames/buffer (%.2f ms), thread on core 1",
+               kVitaAudioRate, kVitaAudioChannels, kVitaAudioFrames, kVitaBufferMs);
+    return true;
 #elif defined(RC_PLATFORM_NULL)
     g_initialized = true;
     LOG("AudioEngine: initialized (headless/null backend, no device)");
@@ -905,6 +1078,14 @@ void AudioEngine::Shutdown() {
     // tear down audout and the buffers.
     g_switchAudioRun.store(false, std::memory_order_relaxed);
     if (g_switchAudioThread.joinable()) g_switchAudioThread.join();
+#elif defined(RC_PLATFORM_VITA)
+    // Same order as Switch: stop the thread before voices/samples go away.
+    g_vitaRun.store(false, std::memory_order_relaxed);
+    if (g_vitaThread >= 0) {
+        sceKernelWaitThreadEnd(g_vitaThread, nullptr, nullptr);
+        sceKernelDeleteThread(g_vitaThread);
+        g_vitaThread = -1;
+    }
 #endif
 
     StopAllVoices();
@@ -916,6 +1097,8 @@ void AudioEngine::Shutdown() {
     audoutExit();
     free(g_switchMixBuffer); g_switchMixBuffer = nullptr;
     for (int i = 0; i < 2; i++) { free(g_switchBufferMem[i]); g_switchBufferMem[i] = nullptr; }
+#elif defined(RC_PLATFORM_VITA)
+    if (g_vitaPort >= 0) { sceAudioOutReleasePort(g_vitaPort); g_vitaPort = -1; }
 #elif !defined(RC_PLATFORM_NULL)
     ma_device_uninit(&g_device);
 #endif
@@ -934,13 +1117,22 @@ AudioSample AudioEngine::LoadSample(const s16* data, u32 numFrames, u32 sampleRa
     u32 totalSamples = numFrames * channels;
     s16* buffer = new s16[totalSamples];
     memcpy(buffer, data, totalSamples * sizeof(s16));
+    return AdoptSample(buffer, numFrames, sampleRate, channels);
+}
+
+AudioSample AudioEngine::AdoptSample(s16* data, u32 numFrames, u32 sampleRate, u32 channels) {
+    if (!data) return AUDIO_SAMPLE_INVALID;
+    if (!g_initialized || numFrames == 0) {
+        delete[] data;
+        return AUDIO_SAMPLE_INVALID;
+    }
 
     std::lock_guard<std::mutex> lock(g_voiceMutex);
 
     // Find free slot
     for (u32 i = 0; i < MAX_SAMPLES; i++) {
         if (g_samples[i].data == nullptr) {
-            g_samples[i].data = buffer;
+            g_samples[i].data = data;
             g_samples[i].numFrames = numFrames;
             g_samples[i].sampleRate = sampleRate;
             g_samples[i].channels = channels;
@@ -948,7 +1140,7 @@ AudioSample AudioEngine::LoadSample(const s16* data, u32 numFrames, u32 sampleRa
         }
     }
 
-    delete[] buffer;
+    delete[] data;
     LOG("AudioEngine: no free sample slots");
     return AUDIO_SAMPLE_INVALID;
 }

@@ -358,7 +358,13 @@ static void SetLanguageSetting(s32 v) {
 }
 
 static void SetFrameRateSetting(s32 v) {
-#if HIGH_FPS_PLAY_PRESENTATION
+#if defined(RC_PLATFORM_VITA)
+    // Locked to the panel's 60 Hz (project decision); the menu entry is hidden.
+    (void)v;
+    if (g_time) {
+        g_time->targetFPS = 60;
+    }
+#elif HIGH_FPS_PLAY_PRESENTATION
     if (g_time) {
         g_time->targetFPS = NormalizeFrameRateSetting(v);
     }

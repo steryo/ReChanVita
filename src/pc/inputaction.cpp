@@ -284,7 +284,13 @@ ActionInput::ActionInput() {
     bindings[ACTION_DIVE_ROLL] = { { KEY_LEFT_CONTROL, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::RB, GpBtn::NONE, GpAxis::NONE, 0 };
     bindings[ACTION_STRAFE] = { { KEY_LEFT_SHIFT, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::NONE, GpBtn::NONE, GpAxis::RTrigger, 0.5f };
     bindings[ACTION_COUNTER] = { { KEY_C, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::LB, GpBtn::NONE, GpAxis::NONE, 0 };
+#if defined(RC_PLATFORM_VITA)
+    // A handheld Vita has no L2: status display moves to Select (Back), which the
+    // PSX game never used. LTrigger stays as well for a DualShock on a PS TV.
+    bindings[ACTION_STATUS_DISPLAY] = { { KEY_TAB, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::Back, GpBtn::NONE, GpAxis::LTrigger, 0.5f };
+#else
     bindings[ACTION_STATUS_DISPLAY] = { { KEY_TAB, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::NONE, GpBtn::NONE, GpAxis::LTrigger, 0.5f };
+#endif
 
     bindings[ACTION_MOVE_UP] = { { KEY_W, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::NONE, GpBtn::DpadUp, GpAxis::LeftY, -0.3f };
     bindings[ACTION_MOVE_DOWN] = { { KEY_S, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::NONE, GpBtn::DpadDown, GpAxis::LeftY, 0.3f };
@@ -384,7 +390,7 @@ void ActionInput::Update(PlatformInput* platform) {
 #endif // !RC_PLATFORM_SWITCH
 
     // Switch active device based on last input used.
-#if defined(RC_PLATFORM_SWITCH)
+#if defined(RC_PLATFORM_SWITCH) || defined(RC_PLATFORM_VITA)
     const bool hasKeyboard = false;
     const bool hasMouse = false;
 #else

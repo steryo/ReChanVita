@@ -5,6 +5,9 @@
 #include "gen/database.h"
 #include "gen/display.h"
 #include "gen/lights.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#endif
 #include "gen/model.h"
 #include "p3d/view.h"
 
@@ -474,6 +477,10 @@ void LightingClass::AnalyzeSphere(DBPoint* point) {
 
 s32 LightingClass::DoModelLighting(Thing* thing) {
     MARKFUNCTION(0x800A3110);
+#if defined(RC_PLATFORM_VITA)
+    VitaPerfScope perf(kVitaZoneLightFind);
+    VitaGeom().models++;
+#endif
     FindAmbientVolumes(thing);
     return FindHardwareVolumes(thing);
 }
@@ -753,6 +760,9 @@ s32 LightingClass::FindHardwareVolumes(Thing* thing) {
     }
 
     if (contributionCount > 0) {
+#if defined(RC_PLATFORM_VITA)
+        VitaGeom().litModels++;
+#endif
         if (contributionCount >= 3) {
             const s32 reciprocal = rmDiv16i(0x10000, contributionCount);
             accumR = (s32)(((s64)accumR * reciprocal) >> 16);

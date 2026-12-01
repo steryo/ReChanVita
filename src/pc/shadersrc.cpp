@@ -900,6 +900,15 @@ static const char* RechanGetShaderSource(const char* programName, pddiShaderStag
     return nullptr;
 }
 
+#if defined(RC_PLATFORM_VITA)
+// Cg bodies for the vitaGL backend (shadersrc_vita.cpp).
+const char* RechanGetCgShaderSource(const char* programName, pddiShaderStage stage);
+#endif
+
 void RechanInstallShaderSources() {
+#if defined(RC_PLATFORM_VITA)
+    pddiShaderSource = RechanGetCgShaderSource;
+#else
     pddiShaderSource = RechanGetShaderSource;
+#endif
 }

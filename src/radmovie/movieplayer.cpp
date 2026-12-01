@@ -1,5 +1,6 @@
 #include "gen/common.h"
 #include "radmovie/movieplayer.h"
+#include "radmovie/mdecidct.h"
 #include "pc/audio.h"
 #include "pc/tim.h"
 #include "p3d/texture.h"
@@ -9,26 +10,22 @@
 #include "pddi/pddishad.h"
 #include "pddi/pdditex.h"
 #include "xclib/xcfile.h"
+#include "gen/ccfile.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#if MOVIE_DECODE_THREAD
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
+#if defined(RC_PLATFORM_VITA)
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 // Reference: "The PlayStation 1 Video (STR) Format" v1.20 by Michael Sabin (MIT license)
-
-// Fixed-point IDCT cosine matrix (values * 65536)
-// Matches jpsxdec PSX_DEFAULT_COSINE_MATRIX
-static const s32 IDCT_MATRIX[8][8] = {
-    { 23170,  23170,  23170,  23170,  23170,  23170,  23170,  23170 },
-    { 32138,  27245,  18204,   6392,  -6393, -18205, -27246, -32139 },
-    { 30273,  12539, -12540, -30274, -30274, -12540,  12539,  30273 },
-    { 27245,  -6393, -32139, -18205,  18204,  32138,   6392, -27246 },
-    { 23170, -23171, -23171,  23170,  23170, -23171, -23171,  23170 },
-    { 18204, -32139,   6392,  27245, -27246,  -6393,  32138, -18205 },
-    { 12539, -30274,  30273, -12540, -12540,  30273, -30274,  12539 },
-    {  6392, -18205,  27245, -32139,  32138, -27246,  18204,  -6393 }
-};
 
 // XA ADPCM filter coefficients (fixed-point, multiply by 1/64)
 static const s32 XA_K0[4] = { 0, 60, 115, 98 };
@@ -90,6 +87,22 @@ static f64 MovieSyncElapsedSeconds(const MoviePlayer* movie) {
 }
 
 
+// Per-second movie timing for the test build: MDEC decode, sector reads and
+// frame upload, all on the main thread. Reported every 15 decoded frames.
+struct MovieTiming { f64 decode = 0, io = 0, upload = 0; u32 frames = 0; };
+static MovieTiming s_movieTiming;
+
+static void MovieTimingReport() {
+    MovieTiming& t = s_movieTiming;
+    if (t.frames < 15) return;
+    const f64 n = (f64)t.frames;
+    const f64 dec = t.decode * 1000.0 / n, io = t.io * 1000.0 / n, up = t.upload * 1000.0 / n;
+    LOG_ALWAYS("[MoviePlayer][CPU-bound] per video frame: decode %.1f ms + sector read %.1f ms + upload %.1f ms "
+               "= %.1f ms (decode + read run on the decode thread on Vita, budget 66.7 ms at 15 fps; upload is on the main thread)",
+               dec, io, up, dec + io + up);
+    t = MovieTiming{};
+}
+
 // MoviePlayer implementation
 
 MoviePlayer::MoviePlayer() {}
@@ -98,23 +111,106 @@ MoviePlayer::~MoviePlayer() {
     Close();
 }
 
+// Streamed sector access: one window of kWindowSectors sectors at a time.
+const u8* MoviePlayer::GetSector(u32 index) {
+    if (!file || index >= sectorCount) {
+        return nullptr;
+    }
+    if (windowCount == 0 || index < windowFirst || index >= windowFirst + windowCount) {
+        const u32 count = std::min(kWindowSectors, sectorCount - index);
+        const u32 bytes = count * sectorSize;
+        const f64 ioStart = MovieNowSeconds();
+        file->Seek(index * sectorSize, ccFile::SEEK_FROM_START);
+        const bool readOk = file->Read(sectorWindow, bytes) == (s32)bytes;
+        ioSeconds += MovieNowSeconds() - ioStart;
+        if (!readOk) {
+            LOG_ALWAYS("[MoviePlayer] read failed at sector %u of %u", index, sectorCount);
+            windowCount = 0;
+            return nullptr;
+        }
+        windowFirst = index;
+        windowCount = count;
+    }
+    return sectorWindow + (index - windowFirst) * sectorSize;
+}
+
+// XA audio goes into fixed 64 KiB chunks while the file is scanned once, so the
+// total size never has to be guessed. The old code reserved 4032 samples for
+// every sector (3.45x the file size) although only ~1 sector in 8 is audio.
+void MoviePlayer::PushAudioSample(s16 v) {
+    if (audioPCMWritten == audioPCMSize) {
+        if (audioPCM) {
+            if (audioChunkCount == audioChunkCap) {
+                const u32 newCap = audioChunkCap ? audioChunkCap * 2 : 64;
+                s16** grown = new s16*[newCap];
+                if (audioChunkCount) memcpy(grown, audioChunks, audioChunkCount * sizeof(s16*));
+                delete[] audioChunks;
+                audioChunks = grown;
+                audioChunkCap = newCap;
+            }
+            audioChunks[audioChunkCount++] = audioPCM;
+        }
+        audioPCM = new s16[kAudioChunkSamples];
+        audioPCMSize = kAudioChunkSamples;
+        audioPCMWritten = 0;
+    }
+    audioPCM[audioPCMWritten++] = v;
+    audioTotalSamples++;
+}
+
+// Joins the chunks into one exact-size buffer, freeing each chunk as it is
+// copied: peak is the final size plus one chunk.
+void MoviePlayer::JoinAudioChunks() {
+    if (audioTotalSamples == 0) {
+        delete[] audioPCM;
+        audioPCM = nullptr;
+        audioPCMSize = audioPCMWritten = 0;
+        return;
+    }
+    s16* joined = new s16[audioTotalSamples];
+    u32 pos = 0;
+    for (u32 i = 0; i < audioChunkCount; i++) {
+        memcpy(joined + pos, audioChunks[i], kAudioChunkSamples * sizeof(s16));
+        pos += kAudioChunkSamples;
+        delete[] audioChunks[i];
+    }
+    delete[] audioChunks;
+    audioChunks = nullptr;
+    audioChunkCount = audioChunkCap = 0;
+    if (audioPCMWritten) memcpy(joined + pos, audioPCM, audioPCMWritten * sizeof(s16));
+    delete[] audioPCM;
+    audioPCM = joined;
+    audioPCMSize = audioPCMWritten = audioTotalSamples;
+}
+
 bool MoviePlayer::Open(const char* path) {
     Close();
     MovieSyncReset(this);
 
-    u8* rawData = nullptr;
-    if (!xcReadFileLow(path, &rawData, &fileSize)) {
-        LOG("[MoviePlayer] Cannot open: %s", path);
+    file = new ccFile();
+    if (!file->Open(path, ccFile::OPEN_READ)) {
+        LOG_ALWAYS("[MoviePlayer] Cannot open: %s", path);
+        delete file;
+        file = nullptr;
         return false;
     }
+    fileSize = (u32)file->GetLength();
 
     if (fileSize < 256) {
         LOG("[MoviePlayer] File too small: %s (%u bytes)", path, fileSize);
-        delete[] rawData;
+        Close();
         return false;
     }
 
-    fileData = rawData;
+    // Sector-format detection only needs the first raw sector.
+    u8 head[SECTOR_SIZE_RAW] = {};
+    const u32 headSize = std::min<u32>(fileSize, SECTOR_SIZE_RAW);
+    file->Seek(0, ccFile::SEEK_FROM_START);
+    if (file->Read(head, headSize) != (s32)headSize) {
+        LOG_ALWAYS("[MoviePlayer] Cannot read header: %s", path);
+        Close();
+        return false;
+    }
 
     // Auto-detect sector format from file content
     // Raw 2352: starts with CD sync 00 FF FF FF FF FF FF FF FF FF FF 00
@@ -122,7 +218,7 @@ bool MoviePlayer::Open(const char* path) {
     // Data 2048: STR magic directly at offset 0
     auto r32 = [](const u8* p) -> u32 { return p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24); };
 
-    if (fileSize >= SECTOR_SIZE_RAW && fileData[0] == 0x00 && fileData[1] == 0xFF && fileData[11] == 0x00) {
+    if (fileSize >= SECTOR_SIZE_RAW && head[0] == 0x00 && head[1] == 0xFF && head[11] == 0x00) {
         // Raw 2352-byte sectors with full CD sync+header
         sectorSize = SECTOR_SIZE_RAW;
         subHeaderOffset = 16;  // after 12 sync + 4 header
@@ -130,14 +226,14 @@ bool MoviePlayer::Open(const char* path) {
         LOG("[MoviePlayer] Detected raw 2352-byte sector format");
     }
     else if (fileSize >= SECTOR_SIZE_MODE2 && (fileSize % SECTOR_SIZE_MODE2) == 0 &&
-             r32(fileData + 8) == 0x80010160) {
+             r32(head + 8) == 0x80010160) {
         // Mode 2 without sync/header: 2336 bytes, sub-header at offset 0
         sectorSize = SECTOR_SIZE_MODE2;
         subHeaderOffset = 0;
         dataOffset = 8;        // after 8-byte sub-header
         LOG("[MoviePlayer] Detected Mode2 2336-byte sector format");
     }
-    else if (r32(fileData) == 0x80010160) {
+    else if (r32(head) == 0x80010160) {
         // Pure data sectors without any headers
         sectorSize = SECTOR_SIZE_DATA;
         subHeaderOffset = 0;
@@ -146,7 +242,7 @@ bool MoviePlayer::Open(const char* path) {
     }
     else {
         LOG("[MoviePlayer] Unknown sector format in %s (first 4 bytes: %02X %02X %02X %02X)",
-            path, fileData[0], fileData[1], fileData[2], fileData[3]);
+            path, head[0], head[1], head[2], head[3]);
         Close();
         return false;
     }
@@ -155,6 +251,9 @@ bool MoviePlayer::Open(const char* path) {
     videoChunkData = (sectorSize - dataOffset) - VIDEO_CHUNK_HEADER;
 
     sectorCount = fileSize / sectorSize;
+    sectorWindow = new u8[kWindowSectors * sectorSize];
+    windowFirst = 0;
+    windowCount = 0;
     currentSector = 0;
     finished = false;
     framesDecoded = 0;
@@ -170,7 +269,8 @@ bool MoviePlayer::Open(const char* path) {
 
     // Pre-scan first video sector to get dimensions and sector form
     for (u32 s = 0; s < sectorCount && s < 100; s++) {
-        const u8* sector = fileData + s * sectorSize;
+        const u8* sector = GetSector(s);
+        if (!sector) break;
         SectorHeader sh;
         if (!ParseSectorHeader(sector, sh)) continue;
         if (sh.isVideo) {
@@ -204,21 +304,22 @@ bool MoviePlayer::Open(const char* path) {
     rgbaBuffer = new u32[frameWidth * frameHeight];
     memset(rgbaBuffer, 0, frameWidth * frameHeight * 4);
 
-    // Pre-decode ALL audio from the file
-    // Each audio sector produces up to 4032 samples (18 groups * 8 units * 28 samples)
-    audioPCMSize = sectorCount * 4032;
-    audioPCM = new s16[audioPCMSize];
-    audioPCMWritten = 0;
+    // Pre-decode ALL audio, streaming the file once.
+    audioPCM = nullptr;
+    audioPCMSize = audioPCMWritten = 0;
+    audioTotalSamples = 0;
     memset(prevSample, 0, sizeof(prevSample));
 
     for (u32 s = 0; s < sectorCount; s++) {
-        const u8* sector = fileData + s * sectorSize;
+        const u8* sector = GetSector(s);
+        if (!sector) break;
         SectorHeader sh;
         if (!ParseSectorHeader(sector, sh)) continue;
         if (sh.isAudio) {
             DecodeXAAudio(sector + dataOffset, sh.codingInfo);
         }
     }
+    JoinAudioChunks();
 
     // Compute frame rate from sector interleave.
     // PSX CD spins at 2x = 150 sectors/sec. The distance between the first
@@ -232,7 +333,8 @@ bool MoviePlayer::Open(const char* path) {
         bool foundSecond = false;
 
         for (u32 s = 0; s < sectorCount && s < 300; s++) {
-            const u8* sector = fileData + s * sectorSize;
+            const u8* sector = GetSector(s);
+            if (!sector) break;
 
             SectorHeader sh;
             if (!ParseSectorHeader(sector, sh)) {
@@ -271,24 +373,50 @@ bool MoviePlayer::Open(const char* path) {
         // else keep the default value from the class.
     }
 
-    LOG("[MoviePlayer] Opened %s: %ux%u, %u sectors (%u bytes/sector, %u payload), %u audio samples, %.1f fps",
-        path, frameWidth, frameHeight, sectorCount, sectorSize, videoChunkData, audioPCMWritten,
-        1.0 / frameInterval);
+    LOG_ALWAYS("[MoviePlayer][RAM-bound] opened %s: %ux%u, %u sectors x %u B streamed via %u KiB window, "
+               "audio %.1f MiB (%u samples), %.1f fps",
+               path, frameWidth, frameHeight, sectorCount, sectorSize,
+               (kWindowSectors * sectorSize) / 1024, audioPCMWritten * 2.0 / (1024.0 * 1024.0),
+               audioPCMWritten, 1.0 / frameInterval);
+    s_movieTiming = MovieTiming{};   // the audio pre-pass read is not per-frame cost
+    ioSeconds = 0.0;
+#if MOVIE_DECODE_THREAD
+    StartDecodeThread();   // from here on only the decode thread touches the file
+#endif
     return true;
 }
 
 void MoviePlayer::Close() {
+#if MOVIE_DECODE_THREAD
+    StopDecodeThread();    // before the file and buffers it uses go away
+#endif
     MovieSyncReset(this);
     if (audioVoice) {
         AudioEngine::StopVoice(audioVoice);
         audioVoice = 0;
     }
+    // The old code never unloaded the movie's sample: every movie leaked its
+    // whole PCM copy and one of the engine's sample slots.
+    if (audioSample) {
+        AudioEngine::UnloadSample(audioSample);
+        audioSample = 0;
+    }
     audioStarted = false;
 
-    delete[] fileData; fileData = nullptr;
+    if (file) {
+        file->Close();
+        delete file;
+        file = nullptr;
+    }
+    delete[] sectorWindow; sectorWindow = nullptr;
+    windowFirst = windowCount = 0;
     delete[] demuxBuffer; demuxBuffer = nullptr;
     delete[] rgbaBuffer; rgbaBuffer = nullptr;
     delete[] audioPCM; audioPCM = nullptr;
+    for (u32 i = 0; i < audioChunkCount; i++) delete[] audioChunks[i];
+    delete[] audioChunks; audioChunks = nullptr;
+    audioChunkCount = audioChunkCap = 0;
+    audioPCMSize = audioPCMWritten = audioTotalSamples = 0;
 
     if (videoTexture) {
         delete videoTexture;
@@ -311,6 +439,7 @@ void MoviePlayer::Close() {
     currentSector = 0;
     finished = false;
     frameWidth = 0;
+    shownWidth = shownHeight = 0;
     frameHeight = 0;
 }
 
@@ -402,55 +531,74 @@ bool MoviePlayer::ParseVideoChunkHeader(const u8* data, VideoChunkHeader& hdr) {
 
 // Main frame advance loop
 
-bool MoviePlayer::AdvanceFrame() {
-    if (!fileData || finished) {
-        return false;
+// Uploads one decoded frame and, on the first one, starts audio and the movie
+// clock. Main (render) thread only.
+void MoviePlayer::UploadFrame(const u32* rgba, u16 width, u16 height) {
+    shownWidth = width;
+    shownHeight = height;
+    if (!videoTexture) {
+        videoTexture = new tTexture();
     }
 
-    bool decodedThisCall = false;
-
-    auto UploadDecodedFrameAndStartClock = [&]() {
-        if (!videoTexture) {
-            videoTexture = new tTexture();
-        }
-
-        videoTexture->Create(frameWidth, frameHeight, 32, 8, rgbaBuffer);
+    // Reuse the texture while the size holds (SetData updates in place);
+    // recreating it 15 times a second churned GPU memory.
+    const f64 upStart = MovieNowSeconds();
+    pddiTexture* tex = videoTexture->GetTexture();
+    if (tex && tex->GetWidth() == width && tex->GetHeight() == height) {
+        tex->SetData(width, height, 32, 8, const_cast<u32*>(rgba));
+    } else {
+        videoTexture->Create(width, height, 32, 8, const_cast<u32*>(rgba));
+    }
+    s_movieTiming.upload += MovieNowSeconds() - upStart;
+    MovieTimingReport();
 
 #if MODERN_MOVIE_FILTERING
-        if (videoTexture->GetTexture()) {
-            videoTexture->GetTexture()->SetFilterMode(PDDI_FILTER_BILINEAR);
-        }
+    if (videoTexture->GetTexture()) {
+        videoTexture->GetTexture()->SetFilterMode(PDDI_FILTER_BILINEAR);
+    }
 #endif
 
-        // Start audio only after the first decoded frame has actually been
-        // uploaded and can be rendered. This keeps audio from running ahead
-        // during slow first-frame decode or resize stalls.
-        if (!audioStarted && audioPCMWritten > 0) {
-            u32 sampleHandle = AudioEngine::LoadSample(
-                audioPCM,
-                audioPCMWritten / audioChannels,
+    // Start audio only after the first decoded frame has actually been
+    // uploaded and can be rendered. This keeps audio from running ahead
+    // during slow first-frame decode or resize stalls.
+    if (!audioStarted && audioPCMWritten > 0) {
+        // AdoptSample takes the buffer as is (no second copy of the movie's
+        // PCM); Close() releases it with UnloadSample.
+        const u32 frames = audioPCMWritten / audioChannels;
+        u32 sampleHandle = AudioEngine::AdoptSample(audioPCM, frames, audioSampleRate, audioChannels);
+        audioPCM = nullptr;   // owned by the engine now (or freed on failure)
+        audioPCMSize = 0;
+
+        if (sampleHandle != AUDIO_SAMPLE_INVALID) {
+            audioSample = sampleHandle;
+            audioVoice = AudioEngine::PlaySample(sampleHandle, 1.0f, 0.0f, false);
+            audioStarted = true;
+
+            LOG("[MoviePlayer] Started audio: %u samples, %u Hz, %u ch",
+                frames,
                 audioSampleRate,
                 audioChannels);
-
-            if (sampleHandle != AUDIO_SAMPLE_INVALID) {
-                audioVoice = AudioEngine::PlaySample(sampleHandle, 1.0f, 0.0f, false);
-                audioStarted = true;
-
-                LOG("[MoviePlayer] Started audio: %u samples, %u Hz, %u ch",
-                    audioPCMWritten / audioChannels,
-                    audioSampleRate,
-                    audioChannels);
-            }
         }
+    }
 
-        // If the movie has no audio, this still gives video a stable wall-clock
-        // timeline. If audio exists, this is started immediately after playback.
-        MovieSyncStartIfNeeded(this);
-    };
+    // If the movie has no audio, this still gives video a stable wall-clock
+    // timeline. If audio exists, this is started immediately after playback.
+    MovieSyncStartIfNeeded(this);
+}
 
-    // Process sectors until we have a complete frame.
+// Collects the next complete video frame into demuxBuffer. true: a frame is
+// ready (frameWidth/Height/QuantScale/Version and demuxBytesWritten describe
+// it; DecodeCollectedFrame consumes it). false: end of file or read error.
+// Touches the file and demux state only: in threaded mode it runs on the
+// decode thread alone.
+bool MoviePlayer::DemuxNextFrame() {
     while (currentSector < sectorCount) {
-        const u8* sector = fileData + currentSector * sectorSize;
+        const u8* sector = GetSector(currentSector);
+        if (!sector) {
+            // Read error: end the movie instead of decoding garbage.
+            currentSector = sectorCount;
+            break;
+        }
         currentSector++;
 
         SectorHeader sh;
@@ -469,28 +617,11 @@ bool MoviePlayer::AdvanceFrame() {
 
             // New frame?
             if (vh.frameNum != currentFrameNum) {
-                // If a previous frame was completely collected, decode/upload it
-                // now and leave this sector to be re-processed on the next call.
+                // If a previous frame was completely collected, hand it out
+                // and leave this sector, the first of the new frame, to be
+                // re-processed on the next call.
                 if (frameReady && demuxBytesWritten > 0) {
-                    DecodeVideoFrame(demuxBuffer,
-                                     demuxBytesWritten,
-                                     frameWidth,
-                                     frameHeight,
-                                     frameQuantScale,
-                                     frameVersion);
-
-                    framesDecoded++;
-                    decodedThisCall = true;
-
-                    // Reset demux for the next frame.
-                    demuxBytesWritten = 0;
-                    frameReady = false;
-
-                    // Back up so this sector, the first sector of the new frame,
-                    // is consumed by the next AdvanceFrame() call.
                     currentSector--;
-
-                    UploadDecodedFrameAndStartClock();
                     return true;
                 }
 
@@ -537,26 +668,154 @@ bool MoviePlayer::AdvanceFrame() {
         }
     }
 
-    // End of file: decode any remaining complete frame.
-    if (frameReady && demuxBytesWritten > 0) {
-        DecodeVideoFrame(demuxBuffer,
-                         demuxBytesWritten,
-                         frameWidth,
-                         frameHeight,
-                         frameQuantScale,
-                         frameVersion);
+    // End of file: hand out a remaining complete frame once.
+    return frameReady && demuxBytesWritten > 0;
+}
 
-        framesDecoded++;
-        decodedThisCall = true;
+// Decodes the frame DemuxNextFrame collected into target (frameWidth x
+// frameHeight RGBA) and clears the demux state for the next one.
+void MoviePlayer::DecodeCollectedFrame(u32* target) {
+    DecodeVideoFrame(demuxBuffer, demuxBytesWritten, frameWidth, frameHeight,
+                     frameQuantScale, frameVersion, target);
+    demuxBytesWritten = 0;
+    frameReady = false;
+}
 
-        demuxBytesWritten = 0;
-        frameReady = false;
+#if MOVIE_DECODE_THREAD
+// Decode thread (Vita: core 2). Decoding a video frame on the main thread took
+// one whole game frame or more every 4th frame at 15 fps video [CPU-bound]:
+// visible stutter. Here frames are demuxed and decoded up to kSlots ahead and
+// the main thread only uploads them. Output is identical: same decoder, same
+// frame order.
+struct MoviePlayer::DecodeWorker {
+    static constexpr int kSlots = 3;
+    struct Slot {
+        u32* rgba = nullptr;
+        u32 capacity = 0;     // texels
+        u16 width = 0, height = 0;
+        f64 decodeSec = 0.0, ioSec = 0.0;
+    };
+    Slot slots[kSlots];
+    int head = 0, count = 0;  // ready frames: slots[head .. head+count) mod kSlots
+    bool stop = false;
+    bool done = false;        // no more frames will come
+    std::mutex m;
+    std::condition_variable cv;
+    std::thread thread;
+};
 
-        UploadDecodedFrameAndStartClock();
+void MoviePlayer::DecodeThreadMain() {
+#if defined(RC_PLATFORM_VITA)
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+#endif
+    DecodeWorker& w = *worker;
+    for (;;) {
+        int slotIndex;
+        {
+            std::unique_lock<std::mutex> lk(w.m);
+            w.cv.wait(lk, [&] { return w.stop || w.count < DecodeWorker::kSlots; });
+            if (w.stop) break;
+            slotIndex = (w.head + w.count) % DecodeWorker::kSlots;
+        }
+        // The slot is outside the ready range, so the main thread never reads it now.
+        const f64 io0 = ioSeconds;
+        if (!DemuxNextFrame()) {
+            std::lock_guard<std::mutex> lk(w.m);
+            w.done = true;
+            w.cv.notify_all();
+            break;
+        }
+        DecodeWorker::Slot& slot = w.slots[slotIndex];
+        const u32 texels = (u32)frameWidth * frameHeight;
+        if (slot.capacity < texels) {
+            delete[] slot.rgba;
+            slot.rgba = new u32[texels];
+            slot.capacity = texels;
+        }
+        const f64 dec0 = MovieNowSeconds();
+        DecodeCollectedFrame(slot.rgba);
+        slot.decodeSec = MovieNowSeconds() - dec0;
+        slot.ioSec = ioSeconds - io0;
+        slot.width = frameWidth;
+        slot.height = frameHeight;
+        {
+            std::lock_guard<std::mutex> lk(w.m);
+            w.count++;
+        }
+        w.cv.notify_all();
+    }
+}
+
+void MoviePlayer::StartDecodeThread() {
+    worker = new DecodeWorker();
+    worker->thread = std::thread([this] { DecodeThreadMain(); });
+}
+
+void MoviePlayer::StopDecodeThread() {
+    if (!worker) return;
+    {
+        std::lock_guard<std::mutex> lk(worker->m);
+        worker->stop = true;
+    }
+    worker->cv.notify_all();
+    if (worker->thread.joinable()) worker->thread.join();
+    for (DecodeWorker::Slot& slot : worker->slots) delete[] slot.rgba;
+    delete worker;
+    worker = nullptr;
+}
+#endif
+
+bool MoviePlayer::AdvanceFrame() {
+    if (!file || finished) {
+        return false;
     }
 
-    finished = true;
-    return decodedThisCall;
+#if MOVIE_DECODE_THREAD
+    if (worker) {
+        DecodeWorker& w = *worker;
+        int slotIndex;
+        {
+            std::unique_lock<std::mutex> lk(w.m);
+            // Before the first frame there is nothing to show: wait for it,
+            // as the old path decoded it synchronously. Later, never block.
+            if (!videoTexture) {
+                w.cv.wait(lk, [&] { return w.count > 0 || w.done; });
+            }
+            if (w.count == 0) {
+                if (w.done) finished = true;
+                return false;
+            }
+            slotIndex = w.head;
+        }
+        const DecodeWorker::Slot& slot = w.slots[slotIndex];
+        s_movieTiming.decode += slot.decodeSec;
+        s_movieTiming.io += slot.ioSec;
+        s_movieTiming.frames++;
+        framesDecoded++;
+        UploadFrame(slot.rgba, slot.width, slot.height);
+        {
+            std::lock_guard<std::mutex> lk(w.m);
+            w.head = (w.head + 1) % DecodeWorker::kSlots;
+            w.count--;
+        }
+        w.cv.notify_all();
+        return true;
+    }
+#endif
+
+    const f64 io0 = ioSeconds;
+    if (!DemuxNextFrame()) {
+        finished = true;
+        return false;
+    }
+    const f64 decStart = MovieNowSeconds();
+    DecodeCollectedFrame(rgbaBuffer);
+    s_movieTiming.decode += MovieNowSeconds() - decStart;
+    s_movieTiming.io += ioSeconds - io0;
+    s_movieTiming.frames++;
+    framesDecoded++;
+    UploadFrame(rgbaBuffer, frameWidth, frameHeight);
+    return true;
 }
 
 void MoviePlayer::Render() {
@@ -609,13 +868,13 @@ void MoviePlayer::Render() {
                 denoiseShader = p3d::device->NewShader("moviedenoise");
             if (!upscaleShader)
                 upscaleShader = p3d::device->NewShader("movieupscale");
-            if (!denoiseFBO && frameWidth > 0 && frameHeight > 0)
-                denoiseFBO = p3d::context->CreateRenderTarget(frameWidth, frameHeight, PDDI_RENDER_TARGET_RGBA8);
-            if (!upscaleFBO && frameWidth > 0 && frameHeight > 0)
+            if (!denoiseFBO && shownWidth > 0 && shownHeight > 0)
+                denoiseFBO = p3d::context->CreateRenderTarget(shownWidth, shownHeight, PDDI_RENDER_TARGET_RGBA8);
+            if (!upscaleFBO && shownWidth > 0 && shownHeight > 0)
                 upscaleFBO = p3d::context->CreateRenderTarget(1024, 768, PDDI_RENDER_TARGET_RGBA8);
 
-            const f32 srcW = (f32)frameWidth;
-            const f32 srcH = (f32)frameHeight;
+            const f32 srcW = (f32)shownWidth;
+            const f32 srcH = (f32)shownHeight;
             const f32 upW = 1024.0f;
             const f32 upH = 768.0f;
 
@@ -688,7 +947,7 @@ void MoviePlayer::Render() {
         {
             ScreenDraw::DrawFullscreenAdvanced(
                 videoTexture,
-                frameWidth / (f32)frameHeight,
+                shownWidth / (f32)shownHeight,
                 16.0f / 9.0f,
                 true);
         }
@@ -896,7 +1155,7 @@ static constexpr u32 AC_VLC_COUNT = sizeof(AC_VLC_TABLE) / sizeof(AC_VLC_TABLE[0
 
 void MoviePlayer::DecodeVideoFrame(const u8* demuxData, u32 demuxSize,
                                    u16 width, u16 height,
-                                   u16 quantScale, u16 version) {
+                                   u16 quantScale, u16 version, u32* target) {
     if (!demuxData || demuxSize < 8) return;
 
     auto r16 = [](const u8* p) -> u16 { return p[0] | (p[1] << 8); };
@@ -944,7 +1203,7 @@ void MoviePlayer::DecodeVideoFrame(const u8* demuxData, u32 demuxSize,
             u32 py = mbY * 16;
             if (px + 16 <= width && py + 16 <= height) {
                 MacroblockToRGB(cr_out, cb_out, y1_out, y2_out, y3_out, y4_out,
-                                rgbaBuffer + py * width + px, width);
+                                target + py * width + px, width);
             }
             else {
                 u32 temp[16 * 16];
@@ -952,7 +1211,7 @@ void MoviePlayer::DecodeVideoFrame(const u8* demuxData, u32 demuxSize,
                                 temp, 16);
                 for (u32 dy = 0; dy < 16 && py + dy < height; dy++) {
                     for (u32 dx = 0; dx < 16 && px + dx < width; dx++) {
-                        rgbaBuffer[(py + dy) * width + (px + dx)] = temp[dy * 16 + dx];
+                        target[(py + dy) * width + (px + dx)] = temp[dy * 16 + dx];
                     }
                 }
             }
@@ -1149,30 +1408,9 @@ void MoviePlayer::DecodeBlock(BitReader& br, s32 block[64],
 // Input/output are flat 64-element arrays in row-major order.
 
 void MoviePlayer::IDCT(const s32 block[64], s32 out[64]) {
-    s64 temp[64];
-
-    // Pass 1: temp[x + y*8] = sum_i block[x + i*8] * COSINE[y + i*8]
-    for (int x = 0; x < 8; x++) {
-        for (int y = 0; y < 8; y++) {
-            s64 sum = 0;
-            for (int i = 0; i < 8; i++) {
-                sum += (s64)block[x + i * 8] * IDCT_MATRIX[i][y];
-            }
-            temp[x + y * 8] = sum;
-        }
-    }
-
-    // Pass 2: out[x + y*8] = shrRound(sum_i COSINE[x + i*8] * temp[i + y*8], 32)
-    for (int x = 0; x < 8; x++) {
-        for (int y = 0; y < 8; y++) {
-            s64 sum = 0;
-            for (int i = 0; i < 8; i++) {
-                sum += IDCT_MATRIX[i][x] * temp[i + y * 8];
-            }
-            // jpsxdec shrRound: (val + (1 << (bits-1))) >> bits
-            out[x + y * 8] = (s32)((sum + (1LL << 31)) >> 32);
-        }
-    }
+    // Sparse form, bit-exact with the reference (radmovie/mdecidct.h,
+    // tools/test_mdecidct.cpp).
+    mdec::IdctSparse(block, out);
 }
 
 // Convert YCbCr macroblock to RGBA
@@ -1342,10 +1580,8 @@ void MoviePlayer::DecodeXAAudio(const u8* sectorData, u8 codingInfo) {
                 u32 lUnit = pair * 2;
                 u32 rUnit = pair * 2 + 1;
                 for (u32 s = 0; s < 28; s++) {
-                    if (audioPCMWritten + 1 < audioPCMSize) {
-                        audioPCM[audioPCMWritten++] = unitSamples[lUnit][s];
-                        audioPCM[audioPCMWritten++] = unitSamples[rUnit][s];
-                    }
+                    PushAudioSample(unitSamples[lUnit][s]);
+                    PushAudioSample(unitSamples[rUnit][s]);
                 }
             }
         }
@@ -1353,9 +1589,7 @@ void MoviePlayer::DecodeXAAudio(const u8* sectorData, u8 codingInfo) {
             // Mono: write all units sequentially
             for (u32 unit = 0; unit < 8; unit++) {
                 for (u32 s = 0; s < 28; s++) {
-                    if (audioPCMWritten < audioPCMSize) {
-                        audioPCM[audioPCMWritten++] = unitSamples[unit][s];
-                    }
+                    PushAudioSample(unitSamples[unit][s]);
                 }
             }
         }

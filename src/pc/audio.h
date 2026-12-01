@@ -23,10 +23,17 @@ public:
     static bool Init();
     static void Shutdown();
     static bool IsInitialized();
+    // Main thread, once per frame: writes the audio thread's perf report to
+    // the log when a new one is ready (about once a second). No-op off Vita.
+    static void ServicePerfLog();
 
     // Sample management (preloaded PCM in memory)
     // data: interleaved s16 PCM, takes ownership via copy
     static AudioSample LoadSample(const s16* data, u32 numFrames, u32 sampleRate, u32 channels);
+    // Same, without the copy: takes ownership of a new[]-allocated buffer. On
+    // failure the buffer is freed and AUDIO_SAMPLE_INVALID returned. For large
+    // one-off PCM (movie audio) where a second copy would not fit in RAM.
+    static AudioSample AdoptSample(s16* data, u32 numFrames, u32 sampleRate, u32 channels);
     static void UnloadSample(AudioSample handle);
     static void UnloadAllSamples();
 

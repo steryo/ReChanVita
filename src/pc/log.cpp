@@ -18,7 +18,14 @@ void Log::Init(const char* filename) {
     if (m_File.is_open())
         return;
 
+#ifdef RC_PLATFORM_VITA
+    // Kept across launches on Vita: testers run several launches before they
+    // copy the logs, and a truncating open lost every run but the last.
+    m_File.open(filename, std::ios::out | std::ios::app);
+    if (m_File.is_open()) m_File << "==== launch ====\n";
+#else
     m_File.open(filename, std::ios::out | std::ios::trunc);
+#endif
 }
 
 void Log::Shutdown() {

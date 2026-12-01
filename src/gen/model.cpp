@@ -1,4 +1,7 @@
 #include "gen/model.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#endif
 #include "gen/animmgr.h"
 #include "gen/animmat.h"
 #include "gen/animstruct.h"
@@ -1106,8 +1109,17 @@ void DrawableSTree::Display(u32 /*flags*/) {
             }
         }
 
-        std::vector<u16> litScratch;
-        std::vector<u8> litWritten;
+#if defined(RC_PLATFORM_VITA)
+        // CPU skinning + per-vertex lighting, timed for the [perf] line.
+        const unsigned long long skinT0 = VitaPerfNowUs();
+        VitaGeom().skinVerts += skin->numVerts;
+#endif
+        // Reused across characters and frames (single-threaded draw): two heap
+        // allocations per character per frame otherwise.
+        static std::vector<u16> litScratch;
+        static std::vector<u8> litWritten;
+        litScratch.clear();
+        litWritten.clear();
         bool hasLitScratch = false;
         u8 scratchMinR = 255;
         u8 scratchMinG = 255;
@@ -1122,8 +1134,8 @@ void DrawableSTree::Display(u32 /*flags*/) {
         if (renderSource->xformVertsCallback && renderSource->primGeom && renderSource->primGeom->numVerts > 0) {
             const u32 sourceVertCount = renderSource->primGeom->numVerts;
             const u8* sourceVertexList = renderSource->primGeom->GetVertexList();
-            litScratch.resize(sourceVertCount * 2u, 0u);
-            litWritten.resize(sourceVertCount, 0u);
+            litScratch.assign(sourceVertCount * 2u, 0u);
+            litWritten.assign(sourceVertCount, 0u);
 
             for (u32 jointIndex = 0; jointIndex < skel->numJoints; jointIndex++) {
                 STreeJoint* joint = &skel->joints[jointIndex];
@@ -1260,6 +1272,9 @@ void DrawableSTree::Display(u32 /*flags*/) {
                            skin,
                            &vertData);
 
+#if defined(RC_PLATFORM_VITA)
+        VitaPerfZoneAdd(kVitaZoneSkin, VitaPerfNowUs() - skinT0);
+#endif
         skinnedBuffer->SetVertexData(vertData.data(), skin->numVerts);
         const bool skinBlendApplied = applySkinBlendState(skin);
         DrawTexturedMesh(skinnedBuffer

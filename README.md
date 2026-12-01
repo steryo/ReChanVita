@@ -2,17 +2,18 @@
 <tr>
 <td valign="middle">
 
-# ReChan
-**ReChan** is a reverse engineering project focused on reimplementing the game:\
-**Jackie Chan Stuntmaster**.
+# ReChanVita
+**ReChanVita** is a PlayStation Vita port of [ReChan](https://github.com/SilverwireGames/ReChan),
+the C++ reimplementation of **Jackie Chan Stuntmaster**.
 
-### To use this project:
-* You **must own a legal copy** of *Jackie Chan Stuntmaster* (SLUS-00684).
-* You must provide your own game disc image.
+### To use this port:
+* You **must own a legal copy** of *Jackie Chan Stuntmaster* (NTSC-U, **SLUS-00684**).
+* You must dump your own disc. No game data is included here, and none is provided.
 * All rights to the original game, assets and intellectual property belong to their respective owners.
 
 <br>
-<img src="https://img.shields.io/github/actions/workflow/status/SilverwireGames/ReChan/build.yml?branch=main" />
+<img src="https://img.shields.io/badge/version-0.3-blue" />
+<img src="https://img.shields.io/badge/platform-PS%20Vita-lightgrey" />
 <img src="https://img.shields.io/badge/license-MIT-green" />
 </td>
 
@@ -22,105 +23,96 @@
 </tr>
 </table>
 
-## About
-* Target version: **SLUS-00684**
-* Development started: **October 2025**
+## Status (0.3)
 
-The project focuses on:
-* reconstructing game logic and systems
-* rebuilding data structures and formats
-* matching original runtime behavior
+* Hub and levels run at 60 FPS most of the time. Busy fights with several
+  characters on screen can drop to the mid 50s.
+* Rendering runs through [vitaGL](https://github.com/Rinnegatamante/vitaGL),
+  at 960x544.
+* PSX textures are decoded on the CPU into a texture atlas.
+* World geometry is built once and kept on the GPU.
+* FMV movies are decoded on a separate CPU core.
+* Tested on the handheld Vita. PS TV with a DualShock is supported in the code
+  but has not been tested yet.
 
-A large part of the work has been dedicated to documentation and understanding
-the original codebase before reimplementation.
+## Requirements
 
-## Enhancements
-Beyond reconstruction, the project also introduces improvements over the original PlayStation version:
-- keyboard and mouse support  
-- HOR+ widescreen support  
-- higher resolution rendering  
-- PC-specific settings and enhancements  
-- general quality-of-life improvements  
+* A PS Vita or PS TV with homebrew enabled (HENkaku / Ensō, taiHEN).
+* `libshacccg.suprx` (the shader compiler) in `ur0:data/` or `ur0:data/external/`,
+  extracted from your own console. The port compiles its shaders on first launch
+  and caches them in `ux0:data/rechan/shadercache/`.
+* Your own dump of the game disc (`.bin` + `.cue`), made from a disc you own,
+  for example with [redumper](https://github.com/superg/redumper).
 
-## Screenshots
-<p align="center">
-  <img src="res/screenshots/title.png" width="30%">
-  <img src="res/screenshots/hub.png" width="30%">
-  <img src="res/screenshots/level.png" width="30%">
-</p>
+## Installation
 
-## Getting Started
+1. Install `ReChanVita.vpk` from the [Releases](../../releases) page with VitaShell.
+2. Copy your disc dump (`.bin` + `.cue`) to `ux0:data/rechan/discimage/`.
+3. Start ReChanVita. The first launch prepares the game assets from your disc
+   image and compiles the shaders, so it takes longer than later launches.
 
-Game data is **not included**. Place a legally obtained NTSC-U game image from
-your own copy (`.bin` or `.iso`) in a `discimage` folder beside the executable:
+## Controls
 
-```text
-rechan/
-|-- rechan.exe       # Windows (use "rechan" on Linux)
-`-- discimage/
-    `-- game.bin     # or game.iso, file name doesn't matter
+| PS Vita (handheld)            | PS TV (DualShock)     | Action                          |
+|-------------------------------|-----------------------|---------------------------------|
+| Left stick / D-pad            | Left stick / D-pad    | Move                            |
+| Cross                         | Cross                 | Jump / menu confirm             |
+| Square                        | Square                | Punch                           |
+| Triangle                      | Triangle              | Kick                            |
+| Circle                        | Circle                | Grab / menu back                |
+| L                             | L1                    | Counter                         |
+| R                             | R1                    | Dive roll                       |
+| Rear touch, right half (hold) | R2 (hold)             | Strafe                          |
+| Select                        | L2 or Select          | Status display                  |
+| Start                         | Start                 | Pause menu                      |
+
+The handheld has no L2/R2, so Strafe moves to the rear touch panel and Status
+display to Select. The PlayStation game never used Select.
+
+## Building from source
+
+Requires [VitaSDK](https://vitasdk.org/) and CMake 3.16 or newer.
+
+```bash
+cmake -S vita -B build-vita
+cmake --build build-vita -j
 ```
 
-Keep only one disc image in `discimage`. On first launch, ReChan verifies the
-disc version and uses its built-in extractor to prepare the required assets.
-No separate extraction utility is needed.
-Once assets are extracted the disc image folder can be deleted.
+The VPK is written to `build-vita/ReChanVita.vpk`. The PC build of upstream
+ReChan is unchanged; see [docs/BUILDING.md](docs/BUILDING.md).
 
-ReChan currently supports 64-bit x86 (`x86_64`) Windows and Linux. To compile
-it yourself, see the [build guide](docs/BUILDING.md).
+## Logs
+
+The port writes `ux0:data/rechan/rechan.log` and `ux0:data/rechan/pddi_vita.log`
+(frame timing, memory). Attach both when you report a problem.
+
+## Credits
+
+* [ReChan](https://github.com/SilverwireGames/ReChan) by SilverwireGames: the
+  reimplementation this port is built on.
+* [vitaGL](https://github.com/Rinnegatamante/vitaGL) by Rinnegatamante.
+* [VitaSDK](https://vitasdk.org/) and the Vita homebrew community.
 
 ## Legal and Asset Notice
 
-ReChan is an unofficial, free, non-commercial reimplementation project for
-*Jackie Chan Stuntmaster*. It is not affiliated with, endorsed by, sponsored
-by, or approved by any original developer, publisher, license holder, or
-rights holder.
+ReChanVita is an unofficial, free, non-commercial port of ReChan. It is not
+affiliated with, endorsed by, sponsored by, or approved by any original
+developer, publisher, license holder, or rights holder.
 
-The release package may include support files created specifically for ReChan
-by the project author, including new text files, fonts, and textures. These are
-newly authored ReChan files, not files from the PlayStation game. They do not
-contain or redistribute content extracted or copied from the original game.
-
-For the avoidance of doubt, **no original game assets, disc images, ROMs,
-original game executables, videos, music, voice clips, textures, models,
-levels, or other copyrighted PlayStation game data are included or distributed
-with ReChan.**
-The disc image placed in `discimage` is supplied by the user from their own
-legally obtained copy. Its required assets are extracted locally on that
-user's computer and are not part of the ReChan distribution.
+The release package contains the ReChanVita executable and the support files
+ReChan ships for its own frontend (text, fonts, textures). **No original game
+assets, disc images, ROMs, original game executables, videos, music, voice
+clips, textures, models, levels, or other copyrighted PlayStation game data are
+included or distributed with ReChanVita.** The disc image is supplied by the
+user from their own legally obtained copy, and its assets are prepared locally
+on the user's console.
 
 *Jackie Chan Stuntmaster* and all related trademarks, copyrights, characters,
 names, logos, assets, and game data remain the property of their respective
-rights holders. Third-party libraries or assets included with ReChan remain
+rights holders. Third-party libraries and assets included with ReChanVita remain
 subject to their respective licenses.
 
-## FAQ
-**Is this a PS1 emulator?**  
-No. ReChan is a reimplementation, the game logic is rewritten in C++ for PC and does not emulate PS1 hardware.
-
-**Will this work with PAL versions?**
-Currently only the NTSC-U version (**SLUS-00684**) is targeted. The PAL version is not supported and may differ in data layouts.
-
-**Will this ever support original PS1 hardware?**  
-No. That is not a goal of this project.
-
-**Can I contribute?**  
-Yes. Documentation, data formats, and behavior analysis are all welcome. See
-the [build guide](docs/BUILDING.md) to get started.
-
-## Crash reports
-
-Fatal crashes create `minidumps/rechan-crash-<process-id>.txt` and ask the user
-to open a GitHub issue. Windows also creates a matching `.dmp` minidump in that
-folder. Debug reports append `rechan.log`; Release builds compile out logging
-entirely. Reports are stored locally and are never uploaded automatically.
-
-Maintainers can verify the packaged crash handler with
-`--test-crash-reporter`. Set `RECHAN_CRASH_REPORTER_NO_DIALOG=1` when running
-that check in automation.
-
 ## License
-MIT License.
 
-Applies only to this codebase.
-Does not apply to the original game or its assets.
+MIT License, as in upstream ReChan (see [LICENSE](LICENSE)). It applies only to
+this codebase, not to the original game or its assets.

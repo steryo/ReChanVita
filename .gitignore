@@ -28,3 +28,32 @@ switch/libp3d/lib/
 
 minidumps/
 scripts/autotest-baseline/
+
+# PS Vita port
+build-vita/
+compile_commands.json
+.cache/
+# machine-specific clangd paths (absolute VitaSDK paths)
+.clangd
+*.vpk
+
+# Game data: never commit. Comes from the user's own SLUS-00684 disc.
+*.bin
+*.iso
+*.cue
+discimage/
+# Extracted assets; anchored to the root so src/fe/ stays tracked
+/fe/
+/rchars/
+/rtarget/
+/scr/
+/sound/
+/tim/
+/xc/
+/license.tim
+/license_data.dat
+/loadanim.con
+/postdemo.tim
+/predemo.tim
+/runfirst.tim
+/userfiles/

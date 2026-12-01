@@ -242,9 +242,13 @@ void CrashReporter::ShowFatalMessage(const char* title, const char* message) {
 #endif
 }
 
-#elif defined(RC_PLATFORM_SWITCH)
+#elif defined(RC_PLATFORM_SWITCH) || defined(RC_PLATFORM_VITA)
 
-// Deliberately minimal no-op for this toolchain-validation milestone: no
+// Vita: the OS already writes a core dump (ux0:data/*.psp2dmp) with every
+// thread's registers and stack when the app faults, which is more than a
+// signal handler could capture, so the reporter stays a no-op there too.
+//
+// Switch: Deliberately minimal no-op for this toolchain-validation milestone: no
 // <execinfo.h> (glibc-only, absent from newlib), no fork()/execlp() (no
 // process model on Horizon OS), no sigaction-based fault handling (Switch
 // has no equivalent POSIX signal delivery for hardware faults -- real crash

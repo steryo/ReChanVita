@@ -234,20 +234,22 @@ bool Sound::PlayMusicTrackSong(const char* fagPath, u32 songIndex, f32 volume) {
     u8* fileData = ReadFileBytes(fagPath, fileSize);
     if (!fileData) { return false; }
 
-    RsdFormat::FagTrack track = RsdFormat::LoadFag(fileData, fileSize, songIndex);
+    // Decoded straight into a buffer the engine adopts: one copy of the PCM,
+    // not three (see RsdFormat::LoadFagOwned).
+    u32 numFrames = 0;
+    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames, songIndex);
     delete[] fileData;
-    if (track.pcmData.empty()) return false;
+    if (!pcm) return false;
 
     StopMusic();
-    musicSample = AudioEngine::LoadSample(
-        track.pcmData.data(), track.numFrames, PSX_MUSIC_RATE, track.channels);
+    musicSample = AudioEngine::AdoptSample(pcm, numFrames, PSX_MUSIC_RATE, 2);
     if (musicSample == AUDIO_SAMPLE_INVALID) return false;
 
     musicVolume = volume;
     f32 playVol = musicMuted ? 0.0f : volume;
     musicVoice = AUDIO_VOICE_INVALID;
     musicPlaying = AudioEngine::PlayMusicSample(musicSample, playVol, true);
-    LOG("Sound: playing '%s' song=%u (%u frames)", fagPath, songIndex, track.numFrames);
+    LOG("Sound: playing '%s' song=%u (%u frames)", fagPath, songIndex, numFrames);
     return musicPlaying;
 }
 
@@ -263,10 +265,11 @@ bool Sound::PlayMusicTrack(const char* fagPath, f32 volume) {
         return false;
     }
 
-    RsdFormat::FagTrack track = RsdFormat::LoadFag(fileData, fileSize);
+    u32 numFrames = 0;
+    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
     delete[] fileData;
 
-    if (track.pcmData.empty()) {
+    if (!pcm) {
         LOG("Sound: failed to decode music '%s'", fagPath);
         return false;
     }
@@ -274,9 +277,8 @@ bool Sound::PlayMusicTrack(const char* fagPath, f32 volume) {
     // Stop any existing music
     StopMusic();
 
-    // Load decoded PCM as an AudioSample (stereo for FAG)
-    musicSample = AudioEngine::LoadSample(
-        track.pcmData.data(), track.numFrames, PSX_MUSIC_RATE, track.channels);
+    // Hand the decoded PCM to the engine without a copy (stereo for FAG)
+    musicSample = AudioEngine::AdoptSample(pcm, numFrames, PSX_MUSIC_RATE, 2);
     if (musicSample == AUDIO_SAMPLE_INVALID) {
         LOG("Sound: failed to load music sample");
         return false;
@@ -288,8 +290,8 @@ bool Sound::PlayMusicTrack(const char* fagPath, f32 volume) {
     musicVoice = AUDIO_VOICE_INVALID;
     musicPlaying = AudioEngine::PlayMusicSample(musicSample, playVol, true);
 
-    LOG("Sound: playing music '%s' (%u frames, %u ch @ %u Hz, sample=%u, dedicated=%d)",
-        fagPath, track.numFrames, track.channels, PSX_MUSIC_RATE, musicSample, musicPlaying ? 1 : 0);
+    LOG("Sound: playing music '%s' (%u frames, 2 ch @ %u Hz, sample=%u, dedicated=%d)",
+        fagPath, numFrames, PSX_MUSIC_RATE, musicSample, musicPlaying ? 1 : 0);
     return musicPlaying;
 }
 
@@ -308,24 +310,27 @@ bool Sound::PreloadMusicTrack(const char* fagPath, f32 volume) {
         return false;
     }
 
-    RsdFormat::FagTrack track = RsdFormat::LoadFag(fileData, fileSize);
+    u32 numFrames = 0;
+    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
     delete[] fileData;
 
-    if (track.pcmData.empty()) {
+    if (!pcm) {
         LOG("Sound: failed to decode music '%s'", fagPath);
         return false;
     }
 
-    pendingMusicSample = AudioEngine::LoadSample(
-        track.pcmData.data(), track.numFrames, PSX_MUSIC_RATE, track.channels);
+    // No copy: the level's track used to exist three times at once here (two
+    // inside LoadFag, one in LoadSample) on top of the hub track still playing,
+    // which ran the Vita's heap out when entering the first level.
+    pendingMusicSample = AudioEngine::AdoptSample(pcm, numFrames, PSX_MUSIC_RATE, 2);
     if (pendingMusicSample == AUDIO_SAMPLE_INVALID) {
         LOG("Sound: failed to load music sample (preload)");
         return false;
     }
 
     pendingMusicVolume = volume;
-    LOG("Sound: preloaded music '%s' (%u frames, %u ch @ %u Hz, sample=%u)",
-        fagPath, track.numFrames, track.channels, PSX_MUSIC_RATE, pendingMusicSample);
+    LOG_ALWAYS("[audio][RAM-bound] preloaded music '%s': %.1f MiB PCM (%u frames, 2 ch @ %u Hz, sample=%u)",
+        fagPath, numFrames * 4.0 / (1024.0 * 1024.0), numFrames, PSX_MUSIC_RATE, pendingMusicSample);
     return true;
 }
 

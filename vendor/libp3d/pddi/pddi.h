@@ -122,6 +122,10 @@ public:
     virtual u32 GetIndexCount() const = 0;
     virtual u32 GetVertexCount() const = 0;
     virtual pddiPrimType GetPrimType() const = 0;
+    // Overwrite vertices [first, first+count) of the last SetVertexData, keeping
+    // the index list. Only for buffers whose triangles never share a vertex
+    // across texture pages. false: not supported, call SetVertexData instead.
+    virtual bool UpdateVertexRange(u32 first, const void* data, u32 count) { (void)first; (void)data; (void)count; return false; }
 
 protected:
     virtual ~pddiPrimBuffer() = default;

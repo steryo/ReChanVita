@@ -17,7 +17,16 @@
 #include "pc/rechan_icon_embedded.h"
 #include "pc/shadersrc.h"
 #include "pc/textmgr.h"
+#include "pc/vitaplatform.h"
 #include "gen/game.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#include <cstdio>
+#include <string>
+#include "gen/director.h"
+#include "gen/control.h"
+extern s32 g_directorActive;
+#endif
 #include "gen/time.h"
 #include "gen/display.h"
 #include "snd/rsevent.h"
@@ -153,12 +162,36 @@ static bool EnsureDataDirectory() {
 #endif
 
 int main(int argc, char** argv) {
+    // Vita: must run before anything opens a file. It moves the working
+    // directory off the read-only app0: (see vitaplatform.cpp). No-op elsewhere.
+    const bool platformOk = vitaplatform::Init();
 #if !defined(RC_PLATFORM_SWITCH)
-    const bool dataDirFound = EnsureDataDirectory();
+    const bool dataDirFound = platformOk && EnsureDataDirectory();
+#else
+    (void)platformOk;
 #endif
     Log::Get().Init();
+    vitaplatform::LogStartup();
     CrashReporter::Install();
     LOG_ALWAYS("%s %s", JCS_TITLE, GAME_VERSION);
+#if defined(RC_PLATFORM_VITA) && defined(RC_VITA_DEV_TOOLS)
+    // Dev-only: the Vita has no command line, so autotest arguments come from
+    // ux0:data/rechan/autotest_args.txt (whitespace separated, e.g.
+    // "--autotest 0 --level-id 7 --frames 600 --screenshot ux0:data/rechan/at.png").
+    // Used in Vita3K, where keys cannot be sent; absent on a normal install.
+    {
+        static std::vector<std::string> atArgs;
+        static std::vector<char*> atArgv;
+        if (FILE* f = std::fopen("ux0:data/rechan/autotest_args.txt", "r")) {
+            atArgs.push_back("rechan");
+            char tok[512];
+            while (std::fscanf(f, "%511s", tok) == 1) atArgs.push_back(tok);
+            std::fclose(f);
+            for (std::string& a : atArgs) atArgv.push_back(&a[0]);
+            AutoTest_ParseArgs((int)atArgv.size(), atArgv.data());
+        }
+    }
+#endif
     AutoTest_ParseArgs(argc, argv);
 
 #if !defined(RC_PLATFORM_SWITCH)
@@ -292,8 +325,14 @@ int main(int argc, char** argv) {
 #endif
 
     p3d::display->SetWndProc(OnWndProc);
+#if !defined(RC_PLATFORM_VITA)
+    // Vita: not registered. The vitaDisplay overlay list exists only for the
+    // autotest capture; DebugUI::Draw (ImGui, never initialised on Vita) and
+    // DrawDebugInfo crashed the first frame on hardware once the list ran
+    // (round 6 build, 2026-11-28). Before that, the Vita display ignored them.
     p3d::display->AddOverlayCallback(DebugUI::Draw);
     p3d::display->AddOverlayCallback(DrawDebugInfo);
+#endif
 
     rTaskInit(100);
     rInitTaskList(&rMainTaskList);
@@ -378,6 +417,23 @@ int main(int argc, char** argv) {
         if (g_actionInput) {
             g_actionInput->Update(p3d::input);
         }
+#if defined(RC_PLATFORM_VITA)
+        // Test-build diagnostic (2026-11-28): on hardware Start/Select open the menu
+        // once in the hub and then stop working. Logged on every press in every game
+        // state, so the line shows which gate swallows it: state (8 = Play, 14 = Menu,
+        // 18 = LocationMenu), the director gate (gsPlayState skips input while
+        // directorActive), the pad bits the game would see.
+        if (g_actionInput && (g_actionInput->JustPressed(ACTION_OPEN_CLOSE_MENU) ||
+                              g_actionInput->JustPressed(ACTION_STATUS_DISPLAY))) {
+            LOG_ALWAYS("[input] %s pressed: state=%d directorActive=%d scriptState=%d controlVal=0x%04X padStart=%d padStatus=%d customMenu=%d",
+                       g_actionInput->JustPressed(ACTION_OPEN_CLOSE_MENU) ? "Start" : "Select",
+                       (int)(g_game ? (int)g_game->GetState() : -1), (int)g_directorActive, g_director ? (int)g_director->scriptState : -1,
+                       (unsigned)(g_game ? g_game->GetControlVal(0) : 0),
+                       (g_actionInput->GetPadButtons(false) & PsxPad::Start) ? 1 : 0,
+                       (g_actionInput->GetPadButtons(false) & 0x0001u) ? 1 : 0,
+                       (g_feCustomMenuMgr && g_feCustomMenuMgr->IsActive()) ? 1 : 0);
+        }
+#endif
 #if defined(__SWITCH__)
         if (p3d::input &&
             p3d::input->IsGamepadButtonDown(GpBtn::LB) &&
@@ -425,6 +481,8 @@ int main(int argc, char** argv) {
 
         jcsUpdateAmbience();
         jcsUpdateDialogCD();
+        AudioEngine::ServicePerfLog();
+        vitaplatform::ServicePerfLog();
 
         if (!AutoTest_Step(game.GetState())) {
             break;
@@ -442,6 +500,11 @@ int main(int argc, char** argv) {
         }
     }
 
+#if defined(RC_PLATFORM_VITA)
+#if defined(RC_VITA_DEV_TOOLS)
+    if (AutoTest_IsEnabled()) VitaDumpVram("ux0:data/rechan/vram_dump.bin");
+#endif
+#endif
     LOG_ALWAYS("[main] Main loop ended: windowClosed=%d state=%d",
                p3d::display->ShouldClose() ? 1 : 0, static_cast<int>(game.GetState()));
 

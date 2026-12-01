@@ -121,6 +121,12 @@ bool UpdateUVPrimData(int blockNum, tPrimGeom* geom) {
                     continue;
                 }
                 const u16 uvWord = static_cast<u16>(p3dReadU16LE(entry + 16 + wordIdx * 4) + uvData.uvCombined);
+#if defined(RC_PLATFORM_VITA)
+                if (primList[primOffset + 0] != static_cast<u8>(uvWord & 0xFF) ||
+                    primList[primOffset + 1] != static_cast<u8>((uvWord >> 8) & 0xFF)) {
+                    geom->MarkAnimDirty(primOffset);
+                }
+#endif
                 primList[primOffset + 0] = static_cast<u8>(uvWord & 0xFF);
                 primList[primOffset + 1] = static_cast<u8>((uvWord >> 8) & 0xFF);
             }
@@ -438,7 +444,15 @@ bool UpdateCBVPrimData(int blockNum, tPrimGeom* geom) {
                 continue;
             }
             u32* primWord = reinterpret_cast<u32*>(primList + primOffset);
+#if defined(RC_PLATFORM_VITA)
+            const u32 newWord = (*primWord & 0xFF000000u) | cbvData.colourInfo[entryIdx]->GetColour();
+            if (newWord != *primWord) {
+                geom->MarkAnimDirty(primOffset);
+            }
+            *primWord = newWord;
+#else
             *primWord = (*primWord & 0xFF000000u) | cbvData.colourInfo[entryIdx]->GetColour();
+#endif
         }
 
         updated = true;

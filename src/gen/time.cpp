@@ -1,4 +1,7 @@
 #include "gen/time.h"
+#if defined(RC_PLATFORM_VITA)
+#include "gen/display.h"
+#endif
 #include <cmath>
 #include <chrono>
 #include <thread>
@@ -89,6 +92,15 @@ void Time::Sleep(f32 seconds) {
 }
 
 void Time::WaitForFrameEnd(f64 frameStart) const {
+#if defined(RC_PLATFORM_VITA)
+    // With vsync on, the swap already paces the frame to the 60 Hz panel.
+    // Sleeping to 1/60 s here as well would fight it: a sleep that overshoots
+    // by a fraction of a millisecond pushes the swap past a vblank and the
+    // frame shows for 33 ms. The CPU is only held back by vitaGL's swap queue.
+    if (g_display && g_display->GetVsync()) {
+        return;
+    }
+#endif
     f32 target = GetTargetDt();
     if (target <= 0.0f) {
         return;

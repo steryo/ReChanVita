@@ -77,4 +77,11 @@
 // chroma upsampling in the software MDEC decoder, and a bicubic+sharpen
 // resample shader for the fullscreen draw. When disabled, movies render
 // exactly as on original PSX hardware (nearest filtering, blocky chroma).
+#if defined(RC_PLATFORM_VITA)
+// Vita: off. Per movie frame it ran a denoise pass plus a bicubic upscale into
+// a 1024x768 target (larger than the 960x544 screen) and bilinear chroma in the
+// CPU decoder; movies stuttered on hardware. Off = PSX-exact nearest filtering.
+#define MODERN_MOVIE_FILTERING 0
+#else
 #define MODERN_MOVIE_FILTERING 1
+#endif

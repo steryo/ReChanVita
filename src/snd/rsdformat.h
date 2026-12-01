@@ -134,21 +134,27 @@ namespace RsdFormat {
         u32 sampleRate = 22050;
     };
 
-    // Load a FAG file - streaming music with whole-chunk stereo interleave
-    // FAG header: { u32 numSongs, u32 songStarts[numSongs], u32 songEnds[numSongs] }
+    // FAG layout: { u32 numSongs, u32 songStarts[numSongs], u32 songEnds[numSongs] }
     // PSX rsdStream dualVoice format: each 2048-block (32KB) chunk alternates channels.
     // Even chunks (0,2,4...) = Left channel, Odd chunks (1,3,5...) = Right channel.
     // Filter state resets at each chunk boundary (block 0 of each chunk has shift=0, filter=0).
-    inline FagTrack LoadFag(const u8* fileData, u32 fileSize, u32 songIndex = 0) {
-        FagTrack track;
-        if (fileSize < 4) return track;
+    static constexpr u32 FAG_CHUNK_BLOCKS = 2048;
+    static constexpr u32 FAG_CHUNK_BYTES = FAG_CHUNK_BLOCKS * 16; // 32KB
+    static constexpr u32 FAG_SAMPLES_PER_CHUNK = FAG_CHUNK_BLOCKS * 28;
 
-        // Parse FAG header (matches rsdMusicPlayer::Open)
+    struct FagSong {
+        const u8* adpcm = nullptr;
+        u32 numPairs = 0;   // L/R chunk pairs; frames = numPairs * FAG_SAMPLES_PER_CHUNK
+    };
+
+    // Header parse (matches rsdMusicPlayer::Open). false = no playable song.
+    inline bool LocateFagSong(const u8* fileData, u32 fileSize, u32 songIndex, FagSong& out) {
+        if (fileSize < 4) return false;
         u32 numSongs = *(const u32*)(fileData);
-        if (numSongs == 0 || numSongs > 64) return track;
+        if (numSongs == 0 || numSongs > 64) return false;
 
         u32 headerSize = 4 + numSongs * 8;
-        if (fileSize < headerSize) return track;
+        if (fileSize < headerSize) return false;
 
         const u32* songStarts = (const u32*)(fileData + 4);
         const u32* songEnds = (const u32*)(fileData + 4 + numSongs * 4);
@@ -156,50 +162,62 @@ namespace RsdFormat {
         if (songIndex >= numSongs) songIndex = 0;
         u32 dataOffset = songStarts[songIndex];
         u32 dataEnd = songEnds[songIndex];
-        if (dataOffset >= fileSize || dataEnd <= dataOffset) return track;
+        if (dataOffset >= fileSize || dataEnd <= dataOffset) return false;
         if (dataEnd > fileSize) dataEnd = fileSize;
 
-        u32 dataSize = dataEnd - dataOffset;
-        const u8* adpcmData = fileData + dataOffset;
+        const u32 numChunks = ((dataEnd - dataOffset) / 16) / FAG_CHUNK_BLOCKS;
+        out.adpcm = fileData + dataOffset;
+        out.numPairs = numChunks / 2;
+        return out.numPairs > 0;
+    }
 
-        // Whole-chunk stereo de-interleave
-        static constexpr u32 CHUNK_BLOCKS = 2048;
-        static constexpr u32 CHUNK_BYTES = CHUNK_BLOCKS * 16; // 32KB
-        static constexpr u32 SAMPLES_PER_CHUNK = CHUNK_BLOCKS * 28;
-
-        u32 totalBlocks = dataSize / 16;
-        u32 numChunks = totalBlocks / CHUNK_BLOCKS;
-        u32 numPairs = numChunks / 2;
-
-        // Decode each chunk independently (filter state resets per chunk)
-        std::vector<std::vector<s16>> chunkPcm(numChunks);
-        for (u32 c = 0; c < numChunks; c++) {
-            const u8* chunkBase = adpcmData + c * CHUNK_BYTES;
-            s32 prev0 = 0, prev1 = 0;
-            chunkPcm[c].resize(SAMPLES_PER_CHUNK);
-            for (u32 b = 0; b < CHUNK_BLOCKS; b++) {
-                s16 blockOut[28];
-                SpuAdpcm::DecodeBlock(chunkBase + b * 16, blockOut, prev0, prev1);
-                memcpy(&chunkPcm[c][b * 28], blockOut, 28 * sizeof(s16));
+    // Decodes every L/R chunk pair straight into interleaved stereo `dst`
+    // (numPairs * FAG_SAMPLES_PER_CHUNK frames). The old path decoded all chunks
+    // into per-chunk vectors first and then interleaved into a second buffer of
+    // the same size: 2x the track's PCM at peak, which on the Vita's 128 MiB heap
+    // was enough to fail the level-music preload (bad_alloc, 2026-11-28).
+    // Same output: per-chunk filter state, and a trailing unpaired chunk was never
+    // used by the old interleave either.
+    inline void DecodeFagInterleaved(const FagSong& song, s16* dst) {
+        for (u32 p = 0; p < song.numPairs; p++) {
+            for (u32 side = 0; side < 2; side++) {
+                const u8* chunkBase = song.adpcm + (p * 2 + side) * FAG_CHUNK_BYTES;
+                s16* out = dst + (size_t)p * FAG_SAMPLES_PER_CHUNK * 2 + side;
+                s32 prev0 = 0, prev1 = 0;
+                for (u32 b = 0; b < FAG_CHUNK_BLOCKS; b++) {
+                    s16 blockOut[28];
+                    SpuAdpcm::DecodeBlock(chunkBase + b * 16, blockOut, prev0, prev1);
+                    for (u32 i = 0; i < 28; i++) {
+                        out[(b * 28 + i) * 2] = blockOut[i];
+                    }
+                }
             }
         }
+    }
 
-        // Interleave even chunks (L) with odd chunks (R) into stereo PCM
-        u32 framesPerPair = SAMPLES_PER_CHUNK;
-        track.numFrames = numPairs * framesPerPair;
+    // Load a FAG file - streaming music with whole-chunk stereo interleave
+    inline FagTrack LoadFag(const u8* fileData, u32 fileSize, u32 songIndex = 0) {
+        FagTrack track;
+        FagSong song;
+        if (!LocateFagSong(fileData, fileSize, songIndex, song)) return track;
+
+        track.numFrames = song.numPairs * FAG_SAMPLES_PER_CHUNK;
         track.channels = 2;
         track.pcmData.resize(track.numFrames * 2);
-
-        for (u32 p = 0; p < numPairs; p++) {
-            const s16* left = chunkPcm[p * 2].data();
-            const s16* right = chunkPcm[p * 2 + 1].data();
-            s16* dst = &track.pcmData[p * framesPerPair * 2];
-            for (u32 i = 0; i < framesPerPair; i++) {
-                dst[i * 2] = left[i];
-                dst[i * 2 + 1] = right[i];
-            }
-        }
-
+        DecodeFagInterleaved(song, track.pcmData.data());
         return track;
+    }
+
+    // Same decode into a new[] buffer for AudioEngine::AdoptSample (no copy).
+    // Returns nullptr when there is no playable song. Caller owns the buffer.
+    inline s16* LoadFagOwned(const u8* fileData, u32 fileSize, u32& outFrames, u32 songIndex = 0) {
+        outFrames = 0;
+        FagSong song;
+        if (!LocateFagSong(fileData, fileSize, songIndex, song)) return nullptr;
+
+        outFrames = song.numPairs * FAG_SAMPLES_PER_CHUNK;
+        s16* pcm = new s16[(size_t)outFrames * 2];
+        DecodeFagInterleaved(song, pcm);
+        return pcm;
     }
 }

@@ -58,6 +58,23 @@ struct tPrimGeom : public tGeometry {
 	// persists, instead of being created and destroyed per block per frame.
 	mutable pddiPrimBuffer* drawBuffer = nullptr;
 
+#if defined(RC_PLATFORM_VITA)
+	// Vita block geometry cache (geometry.cpp): every primitive decoded once
+	// into a GPU buffer that stays put; each frame only the PSX cull runs and a
+	// new index list is uploaded. Owned, freed in ~tPrimGeom.
+	struct VitaBlockCache* vitaCache = nullptr;
+	// Packet byte offsets (relative to primList) whose bytes UV/CBV animation
+	// changed since the last draw (uvdata.cpp). The cache re-decodes only the
+	// primitives they fall in. animDirtyAll: too many to list, re-decode all.
+	std::vector<u32> animDirtyOffsets;
+	bool animDirtyAll = false;
+	void MarkAnimDirty(u32 primOffset) {
+		if (animDirtyAll) return;
+		if (animDirtyOffsets.size() >= 8192) { animDirtyAll = true; animDirtyOffsets.clear(); return; }
+		animDirtyOffsets.push_back(primOffset);
+	}
+#endif
+
 	~tPrimGeom();
 	tPrimGeom* Clone() const;
 	int Display(const LVector* drawPos = nullptr);

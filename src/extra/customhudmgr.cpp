@@ -27,7 +27,14 @@
 
 static const char* kHudBodyFontName = "Menu";
 static const char* kHudTitleFontName = "HUDTitle";
+#if defined(RC_PLATFORM_VITA)
+// Europa Grotesk's embedded licence forbids redistribution without written
+// approval from Elsner+Flake, so the Vita release does not ship it. Roboto
+// (Apache 2.0) is already in the package.
+static const char* kHudTitleFontPath = "pc/fonts/Roboto-Regular.ttf";
+#else
 static const char* kHudTitleFontPath = "pc/fonts/Europa Grotesk SH DemBol.ttf";
+#endif
 
 static const char* kTakeTexturePath = "pc/textures/collectibles/take.png";
 static const char* kRedDragonTexturePath = "pc/textures/collectibles/red_dragon.png";

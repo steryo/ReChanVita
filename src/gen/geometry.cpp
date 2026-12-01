@@ -1,4 +1,7 @@
 #include "gen/geometry.h"
+#if defined(RC_PLATFORM_VITA)
+#include "pddi/vita/vitaperf.h"
+#endif
 #include "gen/display.h"
 #include "gen/lights.h"
 #include "gen/skeleton.h"
@@ -450,8 +453,16 @@ void tGeometry::SetVertexList(const u8* verts) {
     vertexList = verts;
 }
 
+#if defined(RC_PLATFORM_VITA)
+void VitaFreeBlockCache(tPrimGeom* geom);
+#endif
+
 tPrimGeom::~tPrimGeom() {
     MARKFUNCTION(0x800A14C4);
+
+#if defined(RC_PLATFORM_VITA)
+    VitaFreeBlockCache(this);
+#endif
 
     if (drawBuffer) {
         drawBuffer->Release();
@@ -530,6 +541,178 @@ struct GMFogState {
     u32 colour = 0;
 };
 
+// One emitted block vertex (the pddi PDDI_V_POSITION|COLOUR|UV|TEXINFO layout).
+struct BlockVert { f32 x, y, z, r, g, b, u, v, tpage, cba; };
+
+// A vertex projected into PSX tPort screen space, as RP_ZCull* sees it.
+struct PortProjectedVert {
+    s32 sx;
+    s32 sy;
+    s32 vz;
+    u32 clipCode;
+};
+
+enum class PsxCullResult : u8 {
+    Keep = 0,
+    Backface = 1,
+    Clip = 2,
+};
+
+struct BlockCullView {
+    Mat4 viewMatrix;
+    ChanProjectionState portState;
+    s32 worldTx = 0;
+    s32 worldTy = 0;
+    s32 worldTz = 0;
+};
+
+// Shared by the per-frame builder and the Vita block cache, so both make the
+// same cull and quad-split decisions bit for bit.
+static u32 ComputePsxClipMask(const ChanProjectionState& portState, s32 sx, s32 sy) {
+    // PSX RP_ZCullGClip clip test (decomp):
+    //   (SXY & 0x40004000) | ((0x01000200 - SXY) & 0x80008000 & 0xC000C000)
+    // SXY values are in PSX screen space (nominal 320x240 centered at 160,120),
+    // then tested against fixed 512x256 clip limits. Map host screen coords
+    // into that PSX screen space before applying the mask formula.
+    s32 psxSx = sx;
+    s32 psxSy = sy;
+    if (portState.width > 0) {
+        psxSx = ((sx - portState.centerX) * 320) / portState.width + 160;
+    }
+    if (portState.height > 0) {
+        psxSy = ((sy - portState.centerY) * 240) / portState.height + 120;
+    }
+
+    u32 packedSxy = (static_cast<u32>(static_cast<u16>(static_cast<s16>(psxSy))) << 16)
+                  | static_cast<u16>(static_cast<s16>(psxSx));
+
+    return (packedSxy & 0x40004000u)
+         | ((0x01000200u - packedSxy) & 0x80008000u & 0xC000C000u);
+}
+
+static void ProjectBlockVert(const BlockCullView& cv, f32 x, f32 y, f32 z, PortProjectedVert* out) {
+    f32 ox, oy, oz;
+    Mat4TransformPoint(cv.viewMatrix,
+                       x + static_cast<f32>(cv.worldTx),
+                       y + static_cast<f32>(cv.worldTy),
+                       z + static_cast<f32>(cv.worldTz),
+                       ox, oy, oz);
+    const s32 vx = static_cast<s32>(ox);
+    const s32 vy = static_cast<s32>(-oy);
+    const s32 vz = static_cast<s32>(-oz);
+
+    out->vz = vz;
+
+    // Keep primitive rejection in screen space even when vz<=0 (PSX NCLIP
+    // still evaluates SXY values). Guard only against divide-by-zero.
+    const ChanProjectionState& portState = cv.portState;
+    const s32 denom = (vz == 0) ? 1 : vz;
+    const f32 sxF = static_cast<f32>(portState.centerX) + (static_cast<f32>(vx) * portState.projectionDistanceX) / static_cast<f32>(denom);
+    const f32 syF = static_cast<f32>(portState.centerY) + (static_cast<f32>(vy) * portState.projectionDistanceY) / static_cast<f32>(denom);
+
+    if (sxF < -32768.0f) out->sx = -32768;
+    else if (sxF > 32767.0f) out->sx = 32767;
+    else out->sx = static_cast<s32>(sxF);
+
+    if (syF < -32768.0f) out->sy = -32768;
+    else if (syF > 32767.0f) out->sy = 32767;
+    else out->sy = static_cast<s32>(syF);
+
+    out->clipCode = ComputePsxClipMask(portState, out->sx, out->sy);
+}
+
+static PsxCullResult EvalPsxCull(const PortProjectedVert& p0, const PortProjectedVert& p1,
+                                 const PortProjectedVert& p2, const PortProjectedVert* p3,
+                                 bool useClipOverlapReject) {
+    s32 nearestVertexDepth = std::min(p0.vz, std::min(p1.vz, p2.vz));
+    if (p3) {
+        nearestVertexDepth = std::min(nearestVertexDepth, p3->vz);
+    }
+    if (nearestVertexDepth < kBlockFaceDepthCutoff) {
+        return PsxCullResult::Clip;
+    }
+
+    // PSX NCLIP result in MAC0: reject when MAC0 >= 0.
+    s64 mac0 = static_cast<s64>(p0.sx) * static_cast<s64>(p1.sy - p2.sy)
+             + static_cast<s64>(p1.sx) * static_cast<s64>(p2.sy - p0.sy)
+             + static_cast<s64>(p2.sx) * static_cast<s64>(p0.sy - p1.sy);
+    if (mac0 >= 0) {
+        return PsxCullResult::Backface;
+    }
+
+    if (!useClipOverlapReject) {
+        return PsxCullResult::Keep;
+    }
+
+    u32 commonClip = p0.clipCode & p1.clipCode & p2.clipCode;
+    if (p3) {
+        commonClip &= p3->clipCode;
+    }
+
+    if (commonClip == 0) {
+        return PsxCullResult::Keep;
+    }
+    return PsxCullResult::Clip;
+}
+
+static s64 TriArea2(s32 ax, s32 ay, s32 bx, s32 by, s32 cx, s32 cy) {
+    return static_cast<s64>(bx - ax) * static_cast<s64>(cy - ay)
+         - static_cast<s64>(by - ay) * static_cast<s64>(cx - ax);
+}
+
+static bool ChooseQuadDiag02(const PortProjectedVert& p0, const PortProjectedVert& p1,
+                             const PortProjectedVert& p2, const PortProjectedVert& p3) {
+    s64 a012 = TriArea2(p0.sx, p0.sy, p1.sx, p1.sy, p2.sx, p2.sy);
+    if (a012 == 0) {
+        return false;
+    }
+
+    s64 a132 = TriArea2(p1.sx, p1.sy, p3.sx, p3.sy, p2.sx, p2.sy);
+    s64 a023 = TriArea2(p0.sx, p0.sy, p2.sx, p2.sy, p3.sx, p3.sy);
+
+    bool stripSame = (a132 > 0) == (a012 > 0);
+    bool diagSame = (a023 > 0) == (a012 > 0);
+
+    if (diagSame && !stripSame) {
+        return true;
+    }
+    if (stripSame && !diagSame) {
+        return false;
+    }
+
+    s64 abs132 = (a132 < 0) ? -a132 : a132;
+    s64 abs023 = (a023 < 0) ? -a023 : a023;
+    return abs023 > abs132;
+}
+
+// Output of the last BuildPrimBufferFromPrimGeom call (it is not re-entrant).
+static std::vector<BlockVert> s_blockVerts;
+static std::vector<u16> s_blockIdx;
+
+#if defined(RC_PLATFORM_VITA)
+// One primitive that emitted vertices, as the Vita block cache records it.
+struct BlockPrimRecord {
+    u32 pktOff;      // packet offset from primList
+    u32 firstVert;   // first emitted vertex (in s_blockVerts for this build)
+    u16 polyIdx;
+    u16 src[4];      // source vertex per corner (clamped as readVert does)
+    u8 nverts;       // 3 or 4
+    u8 pktSize;
+};
+
+// Set by the Vita block cache around a call to BuildPrimBufferFromPrimGeom:
+// cpuOnly stops before the GPU upload (s_blockVerts/s_blockIdx hold the
+// result), primMask limits decoding to the listed polys, prims records which
+// primitive emitted which vertices.
+struct BlockBuildCapture {
+    bool completed = false;   // set when the build ran to the end (early exits leave stale s_blockVerts)
+    bool cpuOnly = true;
+    const std::vector<u8>* primMask = nullptr;
+    std::vector<BlockPrimRecord>* prims = nullptr;
+};
+static BlockBuildCapture* s_blockCapture = nullptr;
+#endif
+
 static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
                                                    const LVector* drawPos,
                                                    const GMFogState* gmFogState,
@@ -540,6 +723,10 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
                                                    , std::vector<RealTextureGroup>* outRealTexGroups = nullptr
 #endif
                                                    ) {
+#if defined(RC_PLATFORM_VITA)
+    // The block cache times itself; a nested capture build is part of that.
+    VitaPerfScope perf(s_blockCapture ? kVitaZoneCount : kVitaZoneBlockBuild);
+#endif
     if (outUsesSemiTrans) {
         *outUsesSemiTrans = false;
     }
@@ -610,12 +797,12 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
         return nullptr;
     }
 
-    struct Vert { f32 x, y, z, r, g, b, u, v, tpage, cba; };
+    using Vert = BlockVert;
     // Rebuilt for every visible block every frame (the emitted triangle set is
     // camera-dependent), so the storage is reused rather than reallocated per
     // call. Rendering is single-threaded and this function is not re-entrant.
-    static std::vector<Vert> vertBuf;
-    static std::vector<u16> idxBuf;
+    std::vector<Vert>& vertBuf = s_blockVerts;
+    std::vector<u16>& idxBuf = s_blockIdx;
     vertBuf.clear();
     idxBuf.clear();
     u32 culledBackfaceCount = 0;
@@ -628,87 +815,17 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
     // GClip uses NCLIP + clip-bit overlap; GMFog uses NCLIP sign only.
     // Use the same tPort transform/clip convention as world culling.
     bool doPsxFaceCull = (drawPos && p3d::context && g_display);
-    Mat4 viewMatrix;
-    ChanProjectionState portState;
-    s32 worldTx = 0;
-    s32 worldTy = 0;
-    s32 worldTz = 0;
+    BlockCullView cullView;
     if (doPsxFaceCull) {
-        viewMatrix = p3d::context->GetViewMatrix();
-        portState = g_display->GetChanProjectionState();
-        worldTx = drawPos->x;
-        worldTy = drawPos->y;
-        worldTz = drawPos->z;
+        cullView.viewMatrix = p3d::context->GetViewMatrix();
+        cullView.portState = g_display->GetChanProjectionState();
+        cullView.worldTx = drawPos->x;
+        cullView.worldTy = drawPos->y;
+        cullView.worldTz = drawPos->z;
     }
 
-    struct PortProjectedVert {
-        s32 sx;
-        s32 sy;
-        s32 vz;
-        u32 clipCode;
-    };
-
-    auto transformToPort = [&](const Vert& v, s32* outX, s32* outY, s32* outZ) {
-        f32 ox, oy, oz;
-        Mat4TransformPoint(viewMatrix,
-                           v.x + static_cast<f32>(worldTx),
-                           v.y + static_cast<f32>(worldTy),
-                           v.z + static_cast<f32>(worldTz),
-                           ox, oy, oz);
-        *outX = static_cast<s32>(ox);
-        *outY = static_cast<s32>(-oy);
-        *outZ = static_cast<s32>(-oz);
-    };
-
-    auto computeClipMask = [&](s32 sx, s32 sy) -> u32 {
-        // PSX RP_ZCullGClip clip test (decomp):
-        //   (SXY & 0x40004000) | ((0x01000200 - SXY) & 0x80008000 & 0xC000C000)
-        // SXY values are in PSX screen space (nominal 320x240 centered at 160,120),
-        // then tested against fixed 512x256 clip limits. Map host screen coords
-        // into that PSX screen space before applying the mask formula.
-        s32 psxSx = sx;
-        s32 psxSy = sy;
-        if (portState.width > 0) {
-            psxSx = ((sx - portState.centerX) * 320) / portState.width + 160;
-        }
-        if (portState.height > 0) {
-            psxSy = ((sy - portState.centerY) * 240) / portState.height + 120;
-        }
-
-        u32 packedSxy = (static_cast<u32>(static_cast<u16>(static_cast<s16>(psxSy))) << 16)
-                      | static_cast<u16>(static_cast<s16>(psxSx));
-
-        return (packedSxy & 0x40004000u)
-             | ((0x01000200u - packedSxy) & 0x80008000u & 0xC000C000u);
-    };
-
     auto projectToPortScreen = [&](const Vert& v, PortProjectedVert* out) {
-        s32 vx, vy, vz;
-        transformToPort(v, &vx, &vy, &vz);
-
-        out->vz = vz;
-
-        // Keep primitive rejection in screen space even when vz<=0 (PSX NCLIP
-        // still evaluates SXY values). Guard only against divide-by-zero.
-        const s32 denom = (vz == 0) ? 1 : vz;
-        const f32 sxF = static_cast<f32>(portState.centerX) + (static_cast<f32>(vx) * portState.projectionDistanceX) / static_cast<f32>(denom);
-        const f32 syF = static_cast<f32>(portState.centerY) + (static_cast<f32>(vy) * portState.projectionDistanceY) / static_cast<f32>(denom);
-
-        if (sxF < -32768.0f) out->sx = -32768;
-        else if (sxF > 32767.0f) out->sx = 32767;
-        else out->sx = static_cast<s32>(sxF);
-
-        if (syF < -32768.0f) out->sy = -32768;
-        else if (syF > 32767.0f) out->sy = 32767;
-        else out->sy = static_cast<s32>(syF);
-
-        out->clipCode = computeClipMask(out->sx, out->sy);
-    };
-
-    enum class PsxCullResult : u8 {
-        Keep = 0,
-        Backface = 1,
-        Clip = 2,
+        ProjectBlockVert(cullView, v.x, v.y, v.z, out);
     };
 
     auto evaluatePsxCull = [&](const Vert& v0, const Vert& v1, const Vert& v2, const Vert* v3) -> PsxCullResult {
@@ -716,49 +833,14 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
             return PsxCullResult::Keep;
         }
 
-        PortProjectedVert p0, p1, p2;
+        PortProjectedVert p0, p1, p2, p3;
         projectToPortScreen(v0, &p0);
         projectToPortScreen(v1, &p1);
         projectToPortScreen(v2, &p2);
-
-        s32 nearestVertexDepth = std::min(p0.vz, std::min(p1.vz, p2.vz));
         if (v3) {
-            PortProjectedVert p3;
             projectToPortScreen(*v3, &p3);
-            nearestVertexDepth = std::min(nearestVertexDepth, p3.vz);
         }
-        if (nearestVertexDepth < kBlockFaceDepthCutoff) {
-            return PsxCullResult::Clip;
-        }
-
-        // PSX NCLIP result in MAC0: reject when MAC0 >= 0.
-        s64 mac0 = static_cast<s64>(p0.sx) * static_cast<s64>(p1.sy - p2.sy)
-                 + static_cast<s64>(p1.sx) * static_cast<s64>(p2.sy - p0.sy)
-                 + static_cast<s64>(p2.sx) * static_cast<s64>(p0.sy - p1.sy);
-        if (mac0 >= 0) {
-            return PsxCullResult::Backface;
-        }
-
-        if (!useClipOverlapReject) {
-            return PsxCullResult::Keep;
-        }
-
-        u32 commonClip = p0.clipCode & p1.clipCode & p2.clipCode;
-        if (v3) {
-            PortProjectedVert p3;
-            projectToPortScreen(*v3, &p3);
-            commonClip &= p3.clipCode;
-        }
-
-        if (commonClip == 0) {
-            return PsxCullResult::Keep;
-        }
-        return PsxCullResult::Clip;
-    };
-
-    auto triArea2 = [](s32 ax, s32 ay, s32 bx, s32 by, s32 cx, s32 cy) -> s64 {
-        return static_cast<s64>(bx - ax) * static_cast<s64>(cy - ay)
-             - static_cast<s64>(by - ay) * static_cast<s64>(cx - ax);
+        return EvalPsxCull(p0, p1, p2, v3 ? &p3 : nullptr, useClipOverlapReject);
     };
 
     auto chooseQuadDiag02 = [&](const Vert& v0, const Vert& v1, const Vert& v2, const Vert& v3) -> bool {
@@ -771,28 +853,7 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
         projectToPortScreen(v1, &p1);
         projectToPortScreen(v2, &p2);
         projectToPortScreen(v3, &p3);
-
-        s64 a012 = triArea2(p0.sx, p0.sy, p1.sx, p1.sy, p2.sx, p2.sy);
-        if (a012 == 0) {
-            return false;
-        }
-
-        s64 a132 = triArea2(p1.sx, p1.sy, p3.sx, p3.sy, p2.sx, p2.sy);
-        s64 a023 = triArea2(p0.sx, p0.sy, p2.sx, p2.sy, p3.sx, p3.sy);
-
-        bool stripSame = (a132 > 0) == (a012 > 0);
-        bool diagSame = (a023 > 0) == (a012 > 0);
-
-        if (diagSame && !stripSame) {
-            return true;
-        }
-        if (stripSame && !diagSame) {
-            return false;
-        }
-
-        s64 abs132 = (a132 < 0) ? -a132 : a132;
-        s64 abs023 = (a023 < 0) ? -a023 : a023;
-        return abs023 > abs132;
+        return ChooseQuadDiag02(p0, p1, p2, p3);
     };
 
     auto readVert = [&](u16 vertBase, u8 vi) -> Vert {
@@ -1234,6 +1295,18 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
 
         for (int bucket = 0; bucket < 4; bucket++) {
             for (u16 count = 0; count < loopInfo.primCounts[bucket]; count++) {
+#if defined(RC_PLATFORM_VITA)
+                if (s_blockCapture && s_blockCapture->primMask &&
+                    (polyIdx >= s_blockCapture->primMask->size() || !(*s_blockCapture->primMask)[polyIdx])) {
+                    static const u8 kStride[4] = { 52, 36, 40, 28 };
+                    primCursor += kStride[bucket];
+                    polyIdx++;
+                    continue;
+                }
+                const u8* recPkt = primCursor;
+                const u32 recPoly = polyIdx;
+                const size_t recFirst = vertBuf.size();
+#endif
                 if (!processPrimitive(loopInfo.vertBase, bucket)) {
                     LOG("[Geom] processPrimitive failed: geom=%p loop=%d bucket=%d polyIdx=%u gmFog=%u",
                         geom,
@@ -1243,6 +1316,24 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
                         (gmFogState && gmFogState->enabled) ? 1u : 0u);
                     return nullptr;
                 }
+#if defined(RC_PLATFORM_VITA)
+                if (s_blockCapture && s_blockCapture->prims && vertBuf.size() > recFirst) {
+                    BlockPrimRecord r;
+                    r.pktOff = static_cast<u32>(recPkt - primStart);
+                    r.firstVert = static_cast<u32>(recFirst);
+                    r.polyIdx = static_cast<u16>(recPoly);
+                    r.nverts = static_cast<u8>(vertBuf.size() - recFirst);
+                    static const u8 kStride[4] = { 52, 36, 40, 28 };
+                    r.pktSize = kStride[bucket];
+                    const u8* poly = polys + recPoly * 4;
+                    for (int c = 0; c < 4; c++) {
+                        u32 idx = loopInfo.vertBase + poly[c];
+                        if (idx >= geom->numVerts) idx = 0;
+                        r.src[c] = static_cast<u16>(idx);
+                    }
+                    s_blockCapture->prims->push_back(r);
+                }
+#endif
             }
         }
     }
@@ -1250,6 +1341,19 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
     ASSERT(polyIdx == geom->numPolys);
     if (polyIdx != geom->numPolys)
         return nullptr;
+
+#if defined(RC_PLATFORM_VITA)
+    if (s_blockCapture && s_blockCapture->cpuOnly) {
+        s_blockCapture->completed = true;
+        if (outUsesSemiTrans) {
+            *outUsesSemiTrans = usesSemiTrans;
+        }
+        if (outSemiTransMode) {
+            *outSemiTransMode = semiTransMode;
+        }
+        return nullptr;
+    }
+#endif
 
     if (idxBuf.empty()) {
         return nullptr;
@@ -1328,6 +1432,320 @@ static pddiPrimBuffer* BuildPrimBufferFromPrimGeom(const tPrimGeom* geom,
 
     return buffer;
 }
+
+#if defined(RC_PLATFORM_VITA)
+// ---- Vita block geometry cache ----------------------------------------------
+//
+// Why: rebuilding every visible block from its PSX packets each frame cost
+// 5-12 ms of the 16.7 ms frame on hardware (round 6 logs, [CPU-bound]): packet
+// parse, ~9 vertex projections per quad, vertex upload and the flat-texinfo
+// split, for geometry that never moves. Here every primitive is decoded once
+// into a buffer that stays on the GPU. Per frame only the PSX cull (NCLIP,
+// clip overlap, near cutoff) and the quad split run, on vertices projected
+// once each, and a new index list is uploaded. The cull helpers are the same
+// functions the old path uses, so the triangle set is identical; a periodic
+// check rebuilds a block the old way and compares triangle by triangle.
+//
+// UV / colour animation (uvdata.cpp) marks the packet offsets it changed; only
+// those primitives are re-decoded and their vertices re-uploaded.
+
+struct VitaBlockCache {
+    bool ok = false;               // false: this geom uses the old path for good
+    bool fog = false;              // decoded with the GMFog packet colours
+    bool usesSemiTrans = false;
+    u8 semiTransMode = 0;
+    std::vector<BlockVert> verts;  // every primitive's vertices
+    std::vector<BlockPrimRecord> prims;
+    std::vector<u32> primOfPoly;   // poly index -> prims index, or ~0u
+    std::vector<u16> usedSrc;      // source vertices the primitives use
+    std::vector<PortProjectedVert> proj;  // per source vertex, this frame
+    std::vector<u16> idx;
+    std::vector<u8> mask;
+    u32 draws = 0;
+    unsigned long long bytes = 0;
+};
+
+static void VitaBlockCacheAccount(VitaBlockCache* c, bool add) {
+    VitaGeomCounters& g = VitaGeom();
+    if (add) {
+        c->bytes = (unsigned long long)c->verts.size() * sizeof(BlockVert) * 2   // our copy + the buffer's CPU copy
+                 + (unsigned long long)c->verts.size() * (sizeof(BlockVert) + 2 * sizeof(f32))   // GPU VBO + atlas UVs
+                 + (unsigned long long)c->prims.size() * sizeof(BlockPrimRecord);
+        g.cacheBlocks++;
+        g.cacheBytes += c->bytes;
+    } else {
+        if (g.cacheBlocks) g.cacheBlocks--;
+        g.cacheBytes = (g.cacheBytes >= c->bytes) ? g.cacheBytes - c->bytes : 0;
+        c->bytes = 0;
+    }
+}
+
+void VitaFreeBlockCache(tPrimGeom* geom) {
+    if (!geom->vitaCache) return;
+    if (geom->vitaCache->bytes) VitaBlockCacheAccount(geom->vitaCache, false);
+    delete geom->vitaCache;
+    geom->vitaCache = nullptr;
+}
+
+// Decode every primitive (no culling) into the cache and upload it.
+static bool VitaBuildBlockCache(tPrimGeom* geom, VitaBlockCache* c, const GMFogState* fog) {
+    if (c->bytes) VitaBlockCacheAccount(c, false);
+    c->ok = false;
+    c->fog = (fog && fog->enabled);
+    c->prims.clear();
+
+    BlockBuildCapture cap;
+    cap.cpuOnly = true;
+    cap.prims = &c->prims;
+    s_blockCapture = &cap;
+    bool semi = false;
+    u8 semiMode = 0;
+    BuildPrimBufferFromPrimGeom(geom, nullptr, fog, &semi, &semiMode, false);
+    s_blockCapture = nullptr;
+
+    if (!cap.completed || s_blockVerts.empty() || s_blockVerts.size() > 0xFFFFu || c->prims.empty()) {
+        return false;
+    }
+    c->verts = s_blockVerts;
+    c->usesSemiTrans = semi;
+    c->semiTransMode = semiMode;
+
+    c->primOfPoly.assign(geom->numPolys, ~0u);
+    std::vector<u8> used(geom->numVerts ? geom->numVerts : 1, 0);
+    for (u32 i = 0; i < c->prims.size(); i++) {
+        const BlockPrimRecord& r = c->prims[i];
+        if (r.polyIdx < c->primOfPoly.size()) c->primOfPoly[r.polyIdx] = i;
+        for (int k = 0; k < r.nverts; k++) used[r.src[k]] = 1;
+    }
+    c->usedSrc.clear();
+    for (u32 v = 0; v < used.size(); v++) {
+        if (used[v]) c->usedSrc.push_back(static_cast<u16>(v));
+    }
+    c->proj.resize(geom->numVerts ? geom->numVerts : 1);
+
+    // Full index list (no cull, strip split) for the first upload, so the
+    // flat-texinfo pass runs once over every triangle.
+    c->idx.clear();
+    for (const BlockPrimRecord& r : c->prims) {
+        const u16 b = static_cast<u16>(r.firstVert);
+        c->idx.push_back(b); c->idx.push_back(b + 1); c->idx.push_back(b + 2);
+        if (r.nverts == 4) { c->idx.push_back(b + 1); c->idx.push_back(b + 3); c->idx.push_back(b + 2); }
+    }
+
+    const u32 format = PDDI_V_POSITION | PDDI_V_COLOUR | PDDI_V_UV | PDDI_V_TEXINFO;
+    if (!geom->drawBuffer) {
+        pddiPrimBufferDesc desc(PDDI_PRIM_TRIANGLES, format,
+                                static_cast<u32>(c->verts.size()), static_cast<u32>(c->idx.size()));
+        geom->drawBuffer = p3d::device->NewPrimBuffer(desc);
+    }
+    if (!geom->drawBuffer) return false;
+    geom->drawBuffer->SetVertexData(c->verts.data(), static_cast<u32>(c->verts.size()));
+    geom->drawBuffer->SetIndices(c->idx.data(), static_cast<u32>(c->idx.size()));
+
+    geom->animDirtyOffsets.clear();
+    geom->animDirtyAll = false;
+    c->ok = true;
+    VitaBlockCacheAccount(c, true);
+    VitaGeom().cacheBuilds++;
+    return true;
+}
+
+// Re-decode the primitives UV/colour animation touched. false: rebuild all.
+static bool VitaPatchBlockCache(tPrimGeom* geom, VitaBlockCache* c, const GMFogState* fog) {
+    std::vector<u32>& dirty = geom->animDirtyOffsets;
+    if (dirty.empty()) return true;
+
+    c->mask.assign(geom->numPolys, 0);
+    u32 marked = 0;
+    for (u32 off : dirty) {
+        // Primitives are recorded in packet order, so pktOff is ascending.
+        auto it = std::upper_bound(c->prims.begin(), c->prims.end(), off,
+                                   [](u32 o, const BlockPrimRecord& r) { return o < r.pktOff; });
+        if (it == c->prims.begin()) continue;
+        --it;
+        if (off >= it->pktOff + it->pktSize) continue;   // not in an emitting primitive
+        if (!c->mask[it->polyIdx]) { c->mask[it->polyIdx] = 1; marked++; }
+    }
+    dirty.clear();
+    if (!marked) return true;
+
+    static std::vector<BlockPrimRecord> patched;
+    patched.clear();
+    BlockBuildCapture cap;
+    cap.cpuOnly = true;
+    cap.primMask = &c->mask;
+    cap.prims = &patched;
+    s_blockCapture = &cap;
+    bool semi = false;
+    u8 semiMode = 0;
+    BuildPrimBufferFromPrimGeom(geom, nullptr, fog, &semi, &semiMode, false);
+    s_blockCapture = nullptr;
+    if (!cap.completed) return false;
+
+    u32 lo = ~0u, hi = 0;
+    for (const BlockPrimRecord& r : patched) {
+        const u32 pi = (r.polyIdx < c->primOfPoly.size()) ? c->primOfPoly[r.polyIdx] : ~0u;
+        if (pi == ~0u || c->prims[pi].nverts != r.nverts) return false;   // primitive changed shape
+        const u32 dst = c->prims[pi].firstVert;
+        if (std::memcmp(&c->verts[dst], &s_blockVerts[r.firstVert], r.nverts * sizeof(BlockVert)) == 0) continue;
+        std::memcpy(&c->verts[dst], &s_blockVerts[r.firstVert], r.nverts * sizeof(BlockVert));
+        lo = std::min(lo, dst);
+        hi = std::max(hi, dst + r.nverts);
+    }
+    VitaGeom().cacheDirtyPrims += marked;
+    if (lo < hi) {
+        if (!geom->drawBuffer->UpdateVertexRange(lo, &c->verts[lo], hi - lo)) {
+            geom->drawBuffer->SetVertexData(c->verts.data(), static_cast<u32>(c->verts.size()));
+        }
+    }
+    return true;
+}
+
+// Build the old way (CPU only) and compare its triangles with the cache's.
+static void VitaCheckBlockCache(tPrimGeom* geom, VitaBlockCache* c, const LVector* drawPos,
+                                const GMFogState* fog) {
+    BlockBuildCapture cap;
+    cap.cpuOnly = true;
+    s_blockCapture = &cap;
+    bool semi = false;
+    u8 semiMode = 0;
+    BuildPrimBufferFromPrimGeom(geom, drawPos, fog, &semi, &semiMode, false);
+    s_blockCapture = nullptr;
+
+    if (!cap.completed) return;
+    static unsigned int s_badLogs = 0;
+    const char* why = nullptr;
+    u32 at = 0;
+    if (s_blockIdx.size() != c->idx.size()) {
+        why = "triangle count";
+    } else if (semi != c->usesSemiTrans || (semi && semiMode != c->semiTransMode)) {
+        why = "semi-transparency";
+    } else {
+        for (u32 i = 0; i < s_blockIdx.size(); i++) {
+            const u32 a = s_blockIdx[i], b = c->idx[i];
+            if (a >= s_blockVerts.size() || b >= c->verts.size() ||
+                std::memcmp(&s_blockVerts[a], &c->verts[b], sizeof(BlockVert)) != 0) {
+                why = "vertex";
+                at = i / 3;
+                break;
+            }
+        }
+    }
+    if (!why) {
+        VitaGeom().checksOk++;
+        return;
+    }
+    VitaGeom().checksBad++;
+    if (s_badLogs < 12) {
+        ++s_badLogs;
+        LOG("[geom] block cache MISMATCH (%s) geom=%p tri %u: old %u indices, cache %u indices, fog %d%s",
+            why, geom, at, (unsigned)s_blockIdx.size(), (unsigned)c->idx.size(), c->fog ? 1 : 0,
+            s_badLogs == 12 ? " (further lines suppressed)" : "");
+    }
+}
+
+// Returns the buffer to draw (indices set for this frame), or nullptr when
+// nothing is visible. *fellBack: the cache cannot serve this geom; caller uses
+// the old path.
+static pddiPrimBuffer* VitaDrawBlockCached(tPrimGeom* geom, const LVector* drawPos, const GMFogState* fog,
+                                           bool* outUsesSemiTrans, u8* outSemiTransMode, bool* fellBack) {
+    *fellBack = false;
+    if (!geom || !geom->ownedRawData || !geom->ownedRawSize || !p3d::device) {
+        *fellBack = true;
+        return nullptr;
+    }
+
+    {
+        VitaPerfScope perf(kVitaZoneBlockBuild);
+        const bool wantFog = (fog && fog->enabled);
+        VitaBlockCache* c = geom->vitaCache;
+        if (!c) {
+            c = geom->vitaCache = new VitaBlockCache();
+            VitaBuildBlockCache(geom, c, fog);
+            if (!c->ok) {
+                static unsigned int s_failLogs = 0;
+                if (s_failLogs < 8) {
+                    ++s_failLogs;
+                    LOG("[geom] block cache not built for geom=%p (%u verts, %u polys): old path",
+                        geom, (unsigned)geom->numVerts, (unsigned)geom->numPolys);
+                }
+            }
+        } else if (c->ok && (c->fog != wantFog || geom->animDirtyAll)) {
+            VitaBuildBlockCache(geom, c, fog);
+        } else if (c->ok && !VitaPatchBlockCache(geom, c, fog)) {
+            VitaBuildBlockCache(geom, c, fog);
+        }
+        if (!c->ok) {
+            geom->animDirtyOffsets.clear();
+            geom->animDirtyAll = false;
+            *fellBack = true;
+        } else {
+            // Per-frame cull, exactly as the old path decides it.
+            const bool doCull = (drawPos && p3d::context && g_display);
+            const bool clipOverlap = !c->fog;
+            BlockCullView cv;
+            if (doCull) {
+                cv.viewMatrix = p3d::context->GetViewMatrix();
+                cv.portState = g_display->GetChanProjectionState();
+                cv.worldTx = drawPos->x;
+                cv.worldTy = drawPos->y;
+                cv.worldTz = drawPos->z;
+                const u8* srcVerts = geom->GetVertexList();
+                for (u16 v : c->usedSrc) {
+                    const u8* sv = srcVerts + v * 8;
+                    ProjectBlockVert(cv,
+                                     static_cast<f32>(p3dReadS16LE(sv + 0)),
+                                     static_cast<f32>(p3dReadS16LE(sv + 2)),
+                                     static_cast<f32>(p3dReadS16LE(sv + 4)),
+                                     &c->proj[v]);
+                }
+            }
+            c->idx.clear();
+            for (const BlockPrimRecord& r : c->prims) {
+                const u16 b = static_cast<u16>(r.firstVert);
+                if (r.nverts == 4) {
+                    bool diag02 = false;
+                    if (doCull) {
+                        const PortProjectedVert& p0 = c->proj[r.src[0]];
+                        const PortProjectedVert& p1 = c->proj[r.src[1]];
+                        const PortProjectedVert& p2 = c->proj[r.src[2]];
+                        const PortProjectedVert& p3 = c->proj[r.src[3]];
+                        if (EvalPsxCull(p0, p1, p2, &p3, clipOverlap) != PsxCullResult::Keep) continue;
+                        diag02 = ChooseQuadDiag02(p0, p1, p2, p3);
+                    }
+                    c->idx.push_back(b); c->idx.push_back(b + 1); c->idx.push_back(b + 2);
+                    if (diag02) { c->idx.push_back(b); c->idx.push_back(b + 2); c->idx.push_back(b + 3); }
+                    else { c->idx.push_back(b + 1); c->idx.push_back(b + 3); c->idx.push_back(b + 2); }
+                } else {
+                    if (doCull && EvalPsxCull(c->proj[r.src[0]], c->proj[r.src[1]], c->proj[r.src[2]],
+                                              nullptr, clipOverlap) != PsxCullResult::Keep) {
+                        continue;
+                    }
+                    c->idx.push_back(b); c->idx.push_back(b + 1); c->idx.push_back(b + 2);
+                }
+            }
+            if (outUsesSemiTrans) *outUsesSemiTrans = c->usesSemiTrans;
+            if (outSemiTransMode) *outSemiTransMode = c->semiTransMode;
+            c->draws++;
+        }
+    }
+
+    VitaBlockCache* c = geom->vitaCache;
+    if (*fellBack) return nullptr;
+
+    // Equivalence check: first draw, then every 240th. Outside the timed zone.
+    if (c->draws == 1 || (c->draws % 240) == 0) {
+        VitaCheckBlockCache(geom, c, drawPos, fog);
+    }
+
+    if (c->idx.empty()) return nullptr;
+    {
+        VitaPerfScope perf(kVitaZoneBlockBuild);
+        geom->drawBuffer->SetIndices(c->idx.data(), static_cast<u32>(c->idx.size()));
+    }
+    return geom->drawBuffer;
+}
+#endif // RC_PLATFORM_VITA
 
 static bool InitPrimGeomFromRawPrimData(tPrimGeom* geom, const u8* primData, u32 primSize) {
     if (!geom || !primData || primSize < 108) {
@@ -1860,7 +2278,16 @@ int RP_ZCullGClip(tGeometry* geometry, const LVector* drawPos) {
     tPrimGeom* primGeom = static_cast<tPrimGeom*>(geometry);
     bool usesSemiTrans = false;
     u8 semiTransMode = 0;
+#if defined(RC_PLATFORM_VITA)
+    bool fellBack = false;
+    pddiPrimBuffer* buffer = VitaDrawBlockCached(primGeom, drawPos, nullptr, &usesSemiTrans, &semiTransMode, &fellBack);
+    if (fellBack) {
+        VitaGeom().cacheFallbacks++;
+        buffer = BuildPrimBufferFromPrimGeom(primGeom, drawPos, nullptr, &usesSemiTrans, &semiTransMode, true);
+    }
+#else
     pddiPrimBuffer* buffer = BuildPrimBufferFromPrimGeom(primGeom, drawPos, nullptr, &usesSemiTrans, &semiTransMode, true);
+#endif
     if (!buffer)
         return 0;
 
@@ -1898,7 +2325,16 @@ int RP_ZCullGMFog(tGeometry* geometry, const LVector* drawPos, u16 fogNear, u16 
     tPrimGeom* primGeom = static_cast<tPrimGeom*>(geometry);
     bool usesSemiTrans = false;
     u8 semiTransMode = 0;
+#if defined(RC_PLATFORM_VITA)
+    bool fellBack = false;
+    pddiPrimBuffer* buffer = VitaDrawBlockCached(primGeom, drawPos, &gmFogState, &usesSemiTrans, &semiTransMode, &fellBack);
+    if (fellBack) {
+        VitaGeom().cacheFallbacks++;
+        buffer = BuildPrimBufferFromPrimGeom(primGeom, drawPos, &gmFogState, &usesSemiTrans, &semiTransMode, true);
+    }
+#else
     pddiPrimBuffer* buffer = BuildPrimBufferFromPrimGeom(primGeom, drawPos, &gmFogState, &usesSemiTrans, &semiTransMode, true);
+#endif
     if (!buffer)
         return 0;
 
