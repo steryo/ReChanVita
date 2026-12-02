@@ -264,8 +264,27 @@ static void SetPlayerConfigSetting(s32 value) {
     if (!g_inputManager) {
         return;
     }
+#if defined(RC_PLATFORM_VITA)
+    // The PSX configurations 1-3 permute the pad after the Vita Buttons
+    // remap, which would make that page's labels wrong. Vita stays on 1.
+    value = 0;
+#endif
     g_inputManager->SetPlayerConfig((u8)value);
 }
+
+#if defined(RC_PLATFORM_VITA)
+// [vita_buttons]: one VitaInput per remappable action; -1 = device default.
+template <Action A>
+static s32 GetVitaButtonSetting() {
+    return g_actionInput ? g_actionInput->GetVitaInput(A) : VitaInputDefault(A);
+}
+template <Action A>
+static void SetVitaButtonSetting(s32 value) {
+    if (g_actionInput) g_actionInput->SetVitaInput(A, value);
+}
+#define VITA_BUTTON_SETTING(key, action) \
+    { "vita_buttons", key, -1, -1, (s32)VitaInput_Count - 1, GetVitaButtonSetting<action>, SetVitaButtonSetting<action> }
+#endif
 
 static s32 GetControllerPromptStyleSetting() {
     return ControllerPromptManager::GetStyle();
@@ -401,6 +420,16 @@ static const SettingDef kSettingDefs[] = {
     { "display", "frame_rate",    30, 0, 120, GetFrameRateSetting,   SetFrameRateSetting },
     { "display", "msaa",           0, 0,  16, GetMsaaSetting,        SetMsaaSetting },
     { "display", "shadow_quality", 0, 0,   4, GetShadowQualitySetting, SetShadowQualitySetting },
+#if defined(RC_PLATFORM_VITA)
+    VITA_BUTTON_SETTING("jump",           ACTION_JUMP),
+    VITA_BUTTON_SETTING("punch",          ACTION_PUNCH),
+    VITA_BUTTON_SETTING("kick",           ACTION_KICK),
+    VITA_BUTTON_SETTING("grab",           ACTION_GRAB),
+    VITA_BUTTON_SETTING("dive_roll",      ACTION_DIVE_ROLL),
+    VITA_BUTTON_SETTING("strafe",         ACTION_STRAFE),
+    VITA_BUTTON_SETTING("counter",        ACTION_COUNTER),
+    VITA_BUTTON_SETTING("status_display", ACTION_STATUS_DISPLAY),
+#endif
 };
 
 static constexpr u32 kSettingDefCount = (u32)(sizeof(kSettingDefs) / sizeof(kSettingDefs[0]));

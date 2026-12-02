@@ -12,7 +12,7 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 * All rights to the original game, assets and intellectual property belong to their respective owners.
 
 <br>
-<img src="https://img.shields.io/badge/version-0.3-blue" />
+<img src="https://img.shields.io/badge/version-0.4-blue" />
 <img src="https://img.shields.io/badge/platform-PS%20Vita-lightgrey" />
 <img src="https://img.shields.io/badge/license-MIT-green" />
 </td>
@@ -23,10 +23,11 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 </tr>
 </table>
 
-## Status (0.3)
+## Status (0.4)
 
 * Hub and levels run at 60 FPS most of the time. Busy fights with several
-  characters on screen can drop to the mid 50s.
+  characters on screen, and Sewers areas with several animated water
+  surfaces, can still drop below 60.
 * Rendering runs through [vitaGL](https://github.com/Rinnegatamante/vitaGL),
   at 960x544.
 * PSX textures are decoded on the CPU into a texture atlas.
@@ -34,6 +35,8 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 * FMV movies are decoded on a separate CPU core.
 * Tested on the handheld Vita. PS TV with a DualShock is supported in the code
   but has not been tested yet.
+
+Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -63,11 +66,16 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 | L                             | L1                    | Counter                         |
 | R                             | R1                    | Dive roll                       |
 | Rear touch, right half (hold) | R2 (hold)             | Strafe                          |
-| Select                        | L2 or Select          | Status display                  |
+| Select                        | L2                    | Status display                  |
 | Start                         | Start                 | Pause menu                      |
 
 The handheld has no L2/R2, so Strafe moves to the rear touch panel and Status
 display to Select. The PlayStation game never used Select.
+
+These are the defaults. **Options → Controller Settings → Vita Buttons** remaps
+every gameplay action to any face button, L, R, Select or either half of the
+rear touch panel (PS TV: L1/R1/L2/R2/L3/R3). Picking a button that another
+action uses swaps the two. On a PS TV the default for Status display is L2.
 
 ## Building from source
 

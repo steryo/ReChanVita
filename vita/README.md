@@ -4,7 +4,7 @@ PS Vita fork of [ReChan](https://github.com/SilverwireGames/ReChan) (MIT), the
 C++ reimplementation of *Jackie Chan Stuntmaster*. Upstream is kept as the
 `upstream` remote so its fixes can be merged in.
 
-Status (2026-12-02, release 0.3): runs on a handheld PS Vita. The top-level
+Status (2026-12-02, release 0.4): runs on a handheld PS Vita. The top-level
 README.md has install steps and controls. This file is the developer work log:
 console requirements, build notes and the test rounds (TEST_ROUND_*.md, test
 builds configured with `-DVITA_DEV_TOOLS=ON`).

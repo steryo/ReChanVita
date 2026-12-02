@@ -178,6 +178,9 @@ Predefinito (Xbox)
 [FE_NX]
 Nintendo Switch
 
+[FE_PS]
+PlayStation
+
 [FE_CSD]
 DISPLAY STATO
 
@@ -222,6 +225,86 @@ SALTA
 
 [FE_KBD]
 Assegnazione Tasti
+
+# PS Vita button remapping
+
+[FE_VBTN]
+Tasti Vita
+
+[FE_VB_JP]
+Salto:
+
+[FE_VB_PN]
+Pugno:
+
+[FE_VB_KK]
+Calcio:
+
+[FE_VB_GR]
+Afferra:
+
+[FE_VB_DR]
+Capriola:
+
+[FE_VB_ST]
+Laterale:
+
+[FE_VB_CT]
+Contrattacco:
+
+[FE_VB_SD]
+Stato:
+
+[FE_VB_RST]
+Predefiniti
+
+[FE_VI_NONE]
+Nessuno
+
+[FE_VI_CRO]
+Croce
+
+[FE_VI_CIR]
+Cerchio
+
+[FE_VI_SQU]
+Quadrato
+
+[FE_VI_TRI]
+Triangolo
+
+[FE_VI_RTR]
+Retro (Destra)
+
+[FE_VI_RTL]
+Retro (Sinistra)
+
+[FE_VI_L]
+L
+
+[FE_VI_R]
+R
+
+[FE_VI_SEL]
+Select
+
+[FE_VI_L1]
+L1
+
+[FE_VI_R1]
+R1
+
+[FE_VI_L2]
+L2
+
+[FE_VI_R2]
+R2
+
+[FE_VI_L3]
+L3
+
+[FE_VI_R3]
+R3
 
 [FE_KBACT]
 Azione

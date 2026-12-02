@@ -97,6 +97,36 @@ namespace GpAxis {
     static constexpr s32 NONE = -1;
 };
 
+#if defined(RC_PLATFORM_VITA)
+// Vita button remapping (Options > Controller Settings > Vita Buttons).
+// One physical input per gameplay action. On a handheld, RearRight/RearLeft
+// are the halves of the rear touch panel; on a PS TV they are R2/L2 and
+// L3/R3 exist too.
+enum VitaInput : s32 {
+    VitaInput_None,
+    VitaInput_Cross,
+    VitaInput_Circle,
+    VitaInput_Square,
+    VitaInput_Triangle,
+    VitaInput_L,
+    VitaInput_R,
+    VitaInput_Select,
+    VitaInput_RearRight,
+    VitaInput_RearLeft,
+    VitaInput_L3,          // PS TV only
+    VitaInput_R3,          // PS TV only
+    VitaInput_Count,
+};
+
+static constexpr s32 kVitaRemapActionCount = 8;
+extern const Action kVitaRemapActions[kVitaRemapActionCount];
+
+bool VitaIsTV();
+s32 VitaInputMax();                 // last selectable VitaInput on this device
+s32 VitaInputDefault(Action action);
+const char* VitaInputToken(s32 input);  // text token for the menu
+#endif
+
 struct ActionBinding {
     int keyboardKeys[2];   // per-slot keyboard key, or 0 for none
     s32 mouseButtons[2];   // per-slot MouseBtn value, or MouseBtn::NONE
@@ -180,6 +210,16 @@ public:
     s32 GetTriggeredKeyThisFrame() const { return triggeredKeyThisFrame; }
     s32 GetTriggeredMouseButtonThisFrame() const { return triggeredMouseButtonThisFrame; }
 
+#if defined(RC_PLATFORM_VITA)
+    s32 GetVitaInput(Action action) const;
+    // Raw set (settings load). An out-of-range value means the device default.
+    void SetVitaInput(Action action, s32 input);
+    // Menu set: the remappable action that held this input gets the old one,
+    // so two actions never share a button.
+    void AssignVitaInput(Action action, s32 input);
+    void ResetVitaInputs();
+#endif
+
     u32 GetPadButtons(bool menuActionsEnabled) const;
     bool UsesAnalogPad() const { return gamepadActive; }
     void GetPadAnalog(u8& lx, u8& ly, u8& rx, u8& ry) const;
@@ -206,6 +246,11 @@ private:
     s32 scrollDelta = 0;
 
     bool PollAction(Action action, PlatformInput* platform) const;
+
+#if defined(RC_PLATFORM_VITA)
+    s32 vitaInput[ACTION_COUNT] = {};
+    void ApplyVitaInput(Action action);
+#endif
 };
 
 extern ActionInput* g_actionInput;

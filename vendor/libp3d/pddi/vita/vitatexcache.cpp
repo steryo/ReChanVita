@@ -156,68 +156,114 @@ void VitaTexCache::OnDestroy(u32 handle) {
 // The game re-sends the whole 1 MiB VRAM every frame while a flipbook
 // animates. Marking every entry dirty would re-decode the atlas each frame, so
 // compare row by row against the shadow and invalidate only what changed.
+// Copies one VRAM row span (n words at x0 on row dy) into the shadow and
+// dirties the entries that read words which changed. Compared in 16-word
+// blocks aligned to VRAM x, i.e. one 4bpp CLUT each: a palette write whose
+// first and last changed colours are far apart no longer dirties every CLUT
+// in between. False when nothing changed.
+bool VitaTexCache::ApplyRow(u32 handle, int dy, int x0, u16* dst, const u16* src, int n) {
+    if (std::memcmp(dst, src, (size_t)n * sizeof(u16)) == 0) return false;
+    const bool mark = (handle == boundHandle);
+    const int xEnd = x0 + n;
+    int runStart = -1;
+    auto flush = [&](int runEnd) {
+        if (mark) {
+            for (Entry& e : entries) MarkIfOverlaps(e, runStart, dy, runEnd - runStart, 1);
+        }
+        runStart = -1;
+    };
+    for (int x = x0; x < xEnd;) {
+        const int blockEnd = std::min(xEnd, (x & ~15) + 16);
+        const size_t off = (size_t)(x - x0), len = (size_t)(blockEnd - x);
+        if (std::memcmp(dst + off, src + off, len * sizeof(u16)) != 0) {
+            std::memcpy(dst + off, src + off, len * sizeof(u16));
+            if (runStart < 0) runStart = x;
+        } else if (runStart >= 0) {
+            flush(x);
+        }
+        x = blockEnd;
+    }
+    if (runStart >= 0) flush(xEnd);
+    return true;
+}
+
 void VitaTexCache::OnUpdateFull(u32 handle, int w, int h, const u16* data) {
     auto it = shadows.find(handle);
     if (it == shadows.end() || it->second.w != w || it->second.h != h || !data) {
         OnCreate(handle, w, h, data);
         if (handle == boundHandle) {
-            for (Entry& e : entries) {
-                if (!e.dirty) { e.dirty = true; ++dirtyCount; }
-            }
+            for (Entry& e : entries) MarkRows(e, 0, e.y1 - e.y0);
         }
         return;
     }
     Shadow& s = it->second;
     for (int y = 0; y < h; ++y) {
-        u16* dst = &s.words[(size_t)y * w];
-        const u16* src = data + (size_t)y * w;
-        if (std::memcmp(dst, src, (size_t)w * sizeof(u16)) == 0) continue;
-        int x0 = 0, x1 = w - 1;
-        while (dst[x0] == src[x0]) ++x0;
-        while (dst[x1] == src[x1]) --x1;
-        std::memcpy(dst + x0, src + x0, (size_t)(x1 - x0 + 1) * sizeof(u16));
-        if (handle != boundHandle) continue;
-        for (Entry& e : entries) {
-            if (!e.dirty && Overlaps(e, x0, y, x1 - x0 + 1, 1)) {
-                e.dirty = true;
-                ++dirtyCount;
-            }
-        }
+        ApplyRow(handle, y, 0, &s.words[(size_t)y * w], data + (size_t)y * w, w);
     }
 }
 
-bool VitaTexCache::Overlaps(const Entry& e, int x, int y, int w, int h) const {
+// Row-granular invalidation. Why: palette rows and animated texels often sit
+// inside a texture page next to the texels a mesh uses, and an entry's rect is
+// the bounding box of its UVs, so it covers them too. Re-decoding the whole
+// entry for a one-row write re-decoded almost the whole atlas every logic tick
+// where several water surfaces animate (hardware: ~330 decodes, 450k texels
+// per tick, submit 31 ms, 22 fps) [CPU-bound]. A write into the entry's texels
+// now re-decodes only the rows it touched; a write to its CLUT still changes
+// every texel, so that re-decodes all rows.
+void VitaTexCache::MarkRows(Entry& e, int r0, int r1) {
+    if (!e.dirty) {
+        e.dirty = true;
+        e.dirtyR0 = r0;
+        e.dirtyR1 = r1;
+        ++dirtyCount;
+        return;
+    }
+    e.dirtyR0 = std::min(e.dirtyR0, r0);
+    e.dirtyR1 = std::max(e.dirtyR1, r1);
+}
+
+void VitaTexCache::MarkIfOverlaps(Entry& e, int x, int y, int w, int h) {
     auto hit = [&](int rx0, int ry0, int rx1, int ry1) {
         return rx0 < x + w && x <= rx1 && ry0 < y + h && y <= ry1;
     };
     const int depth = Depth(e.tpage);
+    if (depth < 2) {
+        const int cx = ClutX(e.cba), cy = ClutY(e.cba);
+        if (hit(cx, cy, cx + (depth == 0 ? 15 : 255), cy)) {
+            MarkRows(e, 0, e.y1 - e.y0);
+            return;
+        }
+    }
     const int shift = depth == 0 ? 2 : (depth == 1 ? 1 : 0);
     const int px = PageX(e.tpage), py = PageY(e.tpage);
-    if (hit(px + (e.x0 >> shift), py + e.y0, px + (e.x1 >> shift), py + e.y1)) return true;
-    if (depth >= 2) return false;
-    const int cx = ClutX(e.cba), cy = ClutY(e.cba);
-    return hit(cx, cy, cx + (depth == 0 ? 15 : 255), cy);
+    const int top = py + e.y0, bottom = py + e.y1;
+    if (!hit(px + (e.x0 >> shift), top, px + (e.x1 >> shift), bottom)) return;
+    MarkRows(e, std::max(y, top) - top, std::min(y + h - 1, bottom) - top);
 }
 
-void VitaTexCache::OnUpdateRect(u32 handle, int x, int y, int w, int h, int srcPitchTexels, const u16* data) {
+bool VitaTexCache::OnUpdateRect(u32 handle, int x, int y, int w, int h, int srcPitchTexels, const u16* data) {
     auto it = shadows.find(handle);
-    if (it == shadows.end() || !data) return;
+    if (it == shadows.end() || !data) return true;
     Shadow& s = it->second;
+    // Diff against the shadow and dirty only the entries whose texels really
+    // changed. Why: every water/ripple effect in the sewers re-uploads its
+    // 256-entry palette row (PaletteData::TransferVram) right before it draws,
+    // several times a frame, mostly with the same bytes. Marking every entry
+    // whose CLUT sits on that row re-decoded the whole atlas ~9 times a frame
+    // (hardware: ~2700 decodes, 3.5M texels per frame, submit 260 ms, 3 fps)
+    // [CPU-bound].
+    bool changed = false;
     for (int row = 0; row < h; ++row) {
         const int dy = y + row;
         if (dy < 0 || dy >= s.h) continue;
         const int x0 = std::max(x, 0), x1 = std::min(x + w, s.w);
         if (x1 <= x0) continue;
-        std::memcpy(&s.words[(size_t)dy * s.w + x0], data + (size_t)row * srcPitchTexels + (x0 - x),
-                    (size_t)(x1 - x0) * sizeof(u16));
-    }
-    if (handle != boundHandle) return;
-    for (Entry& e : entries) {
-        if (!e.dirty && Overlaps(e, x, y, w, h)) {
-            e.dirty = true;
-            ++dirtyCount;
+        if (ApplyRow(handle, dy, x0, &s.words[(size_t)dy * s.w + x0],
+                     data + (size_t)row * srcPitchTexels + (x0 - x), x1 - x0)) {
+            changed = true;
         }
     }
+    return changed;
 }
 
 bool VitaTexCache::Bind(u32 handle) {
@@ -235,22 +281,52 @@ bool VitaTexCache::Bind(u32 handle) {
     return true;
 }
 
-void VitaTexCache::Decode(const Entry& e) {
-    const int w = e.x1 - e.x0 + 1, h = e.y1 - e.y0 + 1;
+void VitaTexCache::Decode(const Entry& e, int r0, int r1) {
+    const int w = e.x1 - e.x0 + 1;
+    if (r1 < 0) r1 = e.y1 - e.y0;
+    const int rows = r1 - r0 + 1;
     const u16* vram = bound->words.data();
     auto word = [vram](int x, int y) { return vram[(size_t)(y & 511) * 1024 + (x & 1023)]; };
     const int depth = Depth(e.tpage);
     const int px = PageX(e.tpage), py = PageY(e.tpage);
     const int cx = ClutX(e.cba), cy = ClutY(e.cba);
-    for (int v = 0; v < h; ++v) {
+
+    // Palette-indexed pages: pack the 16/256 CLUT colours once, then each
+    // texel is one table read. Why: palette-animated surfaces (sewer water)
+    // re-decode ~150k texels per logic tick; the per-texel PackTexel and
+    // wrapped VRAM reads made those frames 6-9 ms heavier [CPU-bound]. Same
+    // texels as before: pal[i] is exactly what the old loop computed for idx i.
+    if (depth == 0 || (depth == 1 && w * rows >= 256)) {
+        const int n = depth == 0 ? 16 : 256;
+        u32 pal[256];
+        for (int i = 0; i < n; ++i) pal[i] = PackTexel(word(cx + i, cy), i == 0);
+        for (int v = r0; v <= r1; ++v) {
+            const u16* row = vram + (size_t)((py + e.y0 + v) & 511) * 1024;
+            u32* out = pixels + (size_t)(e.ay + v) * kAtlasW + e.ax;
+            if (depth == 0) {
+                for (int u = 0; u < w; ++u) {
+                    const int tx = e.x0 + u;
+                    out[u] = pal[(row[(px + (tx >> 2)) & 1023] >> ((tx & 3) * 4)) & 15];
+                }
+            } else {
+                for (int u = 0; u < w; ++u) {
+                    const int tx = e.x0 + u;
+                    const u16 wd = row[(px + (tx >> 1)) & 1023];
+                    out[u] = pal[(tx & 1) ? (wd >> 8) : (wd & 255)];
+                }
+            }
+        }
+        ++decodes;
+        decodedTexels += (unsigned int)(w * rows);
+        return;
+    }
+
+    for (int v = r0; v <= r1; ++v) {
         const int ty = py + e.y0 + v;
         u32* out = pixels + (size_t)(e.ay + v) * kAtlasW + e.ax;
         for (int u = 0; u < w; ++u) {
             const int tx = e.x0 + u;
-            if (depth == 0) {
-                const int idx = (word(px + (tx >> 2), ty) >> ((tx & 3) * 4)) & 15;
-                out[u] = PackTexel(word(cx + idx, cy), idx == 0);
-            } else if (depth == 1) {
+            if (depth == 1) {
                 const u16 wd = word(px + (tx >> 1), ty);
                 const int idx = (tx & 1) ? (wd >> 8) : (wd & 255);
                 out[u] = PackTexel(word(cx + idx, cy), idx == 0);
@@ -261,7 +337,7 @@ void VitaTexCache::Decode(const Entry& e) {
         }
     }
     ++decodes;
-    decodedTexels += (unsigned int)(w * h);
+    decodedTexels += (unsigned int)(w * rows);
 }
 
 void VitaTexCache::FlushDirty() {
@@ -269,12 +345,13 @@ void VitaTexCache::FlushDirty() {
     for (Entry& e : entries) {
         if (!e.dirty) continue;
         e.dirty = false;
-        Decode(e);
+        Decode(e, e.dirtyR0, e.dirtyR1);
     }
     dirtyCount = 0;
 }
 
-bool VitaTexCache::MapVertices(const u8* verts, u32 count, u32 stride, u32 uvOff, u32 tiOff, float* outUV) {
+bool VitaTexCache::MapVertices(const u8* verts, u32 count, u32 stride, u32 uvOff, u32 tiOff, float* outUV,
+                               bool useOverride, int overrideTpage, int overrideCba) {
     if (!bound) return false;
 
     // Pass 1: one rectangle per (tpage, cba) this buffer uses.
@@ -286,9 +363,9 @@ bool VitaTexCache::MapVertices(const u8* verts, u32 count, u32 stride, u32 uvOff
         float ti[2], uv[2];
         std::memcpy(ti, verts + (size_t)i * stride + tiOff, sizeof(ti));
         std::memcpy(uv, verts + (size_t)i * stride + uvOff, sizeof(uv));
-        const int tpage = (int)std::floor(ti[0] + 0.5f);
+        const int tpage = useOverride ? overrideTpage : (int)std::floor(ti[0] + 0.5f);
         if (tpage < 0) continue;                       // untextured: white texel
-        const int cba = (int)std::floor(ti[1] + 0.5f);
+        const int cba = useOverride ? overrideCba : (int)std::floor(ti[1] + 0.5f);
         const int u = std::min(std::max((int)std::floor(uv[0]), 0), 255);
         const int v = std::min(std::max((int)std::floor(uv[1]), 0), 255);
         int g = (last >= 0 && groups[last].tpage == tpage && groups[last].cba == cba) ? last : -1;

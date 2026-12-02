@@ -114,7 +114,9 @@ public:
     // Texture-cache path: a second VAO whose UV attribute comes from a VBO of
     // atlas UVs, rebuilt when the vertices or the cache generation change.
     // 0 when this buffer cannot use the cache (no UV/texinfo, atlas full).
-    unsigned int PrepareCacheVAO(VitaTexCache& cache);
+    // texOverride: map every vertex to the (tpage << 16 | cba) word instead of
+    // its own texinfo; a change of word re-maps like a vertex upload does.
+    unsigned int PrepareCacheVAO(VitaTexCache& cache, bool texOverride = false, u32 texOverrideWord = 0);
 
 private:
     pddiPrimType primType;
@@ -160,6 +162,8 @@ private:
     unsigned int cacheGen = 0;
     u32 cacheSerial = 0xFFFFFFFFu;
     bool cacheOK = false;
+    bool cacheOverrideOn = false;
+    u32 cacheOverrideWord = 0;
     std::vector<f32> cacheUV;
 };
 

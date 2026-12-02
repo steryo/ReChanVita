@@ -178,6 +178,9 @@ Predeterminado (Xbox)
 [FE_NX]
 Nintendo Switch
 
+[FE_PS]
+PlayStation
+
 [FE_CSD]
 PANTALLA DE ESTADO
 
@@ -222,6 +225,86 @@ SALTAR
 
 [FE_KBD]
 Asignacion de Teclas
+
+# PS Vita button remapping
+
+[FE_VBTN]
+Botones de Vita
+
+[FE_VB_JP]
+Saltar:
+
+[FE_VB_PN]
+Punetazo:
+
+[FE_VB_KK]
+Patada:
+
+[FE_VB_GR]
+Agarrar:
+
+[FE_VB_DR]
+Voltereta:
+
+[FE_VB_ST]
+Lateral:
+
+[FE_VB_CT]
+Contraataque:
+
+[FE_VB_SD]
+Estado:
+
+[FE_VB_RST]
+Restablecer
+
+[FE_VI_NONE]
+Ninguno
+
+[FE_VI_CRO]
+Cruz
+
+[FE_VI_CIR]
+Circulo
+
+[FE_VI_SQU]
+Cuadrado
+
+[FE_VI_TRI]
+Triangulo
+
+[FE_VI_RTR]
+Panel Trasero (Der.)
+
+[FE_VI_RTL]
+Panel Trasero (Izq.)
+
+[FE_VI_L]
+L
+
+[FE_VI_R]
+R
+
+[FE_VI_SEL]
+Select
+
+[FE_VI_L1]
+L1
+
+[FE_VI_R1]
+R1
+
+[FE_VI_L2]
+L2
+
+[FE_VI_R2]
+R2
+
+[FE_VI_L3]
+L3
+
+[FE_VI_R3]
+R3
 
 [FE_KBACT]
 Accion

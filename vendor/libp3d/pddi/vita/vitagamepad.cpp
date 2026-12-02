@@ -13,7 +13,8 @@ void VitaCycleTestMode();
 
 // Handheld Vita layout (decided with the project owner):
 //   L -> L1 (counter)      R -> R1 (dive roll)      Select -> L2 (status display)
-//   rear touch, right half, held -> R2 (strafe)
+//   rear touch, right half, held -> R2 (strafe); left half -> L2 axis (unbound)
+// These are defaults: Options > Controller Settings > Vita Buttons remaps them.
 // The Select -> status display part is a binding (inputaction.cpp). Here Select
 // is just reported as Back, so it stays rebindable.
 //
@@ -136,18 +137,20 @@ void vitaGamepad::Poll() {
         return;
     }
 
-    // Handheld: no L2. Status display comes from Select through the binding table.
-    axes[GamepadAxis::LeftTrigger] = DigitalTrigger(false);
-
-    // R2 = any finger on the right half of the rear panel.
+    // Handheld: no L2/R2. The rear panel halves stand in for them: right half
+    // = R2 (strafe by default), left half = L2 (unbound by default; the Vita
+    // Buttons menu can assign it). Which action they trigger is the binding
+    // table's business (inputaction.cpp).
     SceTouchData touch{};
-    bool r2 = false;
+    bool l2 = false, r2 = false;
     if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &touch, 1) > 0) {
         const int mid = (rearMinX + rearMaxX) / 2;
         for (unsigned int i = 0; i < touch.reportNum; ++i) {
-            if (touch.report[i].x >= mid) { r2 = true; break; }
+            if (touch.report[i].x >= mid) r2 = true;
+            else l2 = true;
         }
     }
+    axes[GamepadAxis::LeftTrigger] = DigitalTrigger(l2);
     axes[GamepadAxis::RightTrigger] = DigitalTrigger(r2);
 }
 

@@ -62,7 +62,10 @@ constexpr const char* kDataRoot = "ux0:data/rechan";
 constexpr const char* kPcSrc = "app0:pc";
 constexpr const char* kPcDst = "ux0:data/rechan/pc";
 constexpr const char* kPcStamp = "ux0:data/rechan/pc/.vpk_build";
-// Changes with every build, so a new VPK re-installs pc/ over the old copy.
+// The VPK ships pc/.vpk_build: a hash of every pc/ file (vita/pcstamp.cmake).
+// pc/ is re-installed when the installed copy's stamp differs. The compile-time
+// id is only the fallback for a VPK without that file.
+constexpr const char* kPcStampSrc = "app0:pc/.vpk_build";
 constexpr const char* kBuildId = GAME_VERSION " " __DATE__ " " __TIME__;
 
 constexpr int kRequestCpuMhz = 444;   // Sony's maximum; 500 needs the user's OC plugin
@@ -85,8 +88,8 @@ bool MakeDir(const char* path) {
     return r >= 0 || (unsigned)r == 0x80010011u;
 }
 
-bool ReadStamp(std::string& out) {
-    const SceUID fd = sceIoOpen(kPcStamp, SCE_O_RDONLY, 0);
+bool ReadStamp(std::string& out, const char* path = kPcStamp) {
+    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) return false;
     char buf[128] = {};
     const int n = sceIoRead(fd, buf, sizeof(buf) - 1);
@@ -96,11 +99,11 @@ bool ReadStamp(std::string& out) {
     return true;
 }
 
-bool WriteStamp() {
+bool WriteStamp(const std::string& id) {
     const SceUID fd = sceIoOpen(kPcStamp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return false;
-    const int len = (int)std::strlen(kBuildId);
-    const bool ok = sceIoWrite(fd, kBuildId, len) == len;
+    const int len = (int)id.size();
+    const bool ok = sceIoWrite(fd, id.data(), len) == len;
     sceIoClose(fd);
     return ok;
 }
@@ -205,9 +208,11 @@ bool Init() {
 
     // 3) pc/ (ReChan's own fonts/text/textures, shipped in the VPK). Copied
     // when missing or from an older build. 5 MB, once per install.
+    std::string want;
+    if (!ReadStamp(want, kPcStampSrc)) want = kBuildId;
     std::string stamp;
-    if (!ReadStamp(stamp) || stamp != kBuildId) {
-        if (CopyTree(kPcSrc, kPcDst) && WriteStamp()) g_report.pcInstalled = true;
+    if (!ReadStamp(stamp) || stamp != want) {
+        if (CopyTree(kPcSrc, kPcDst) && WriteStamp(want)) g_report.pcInstalled = true;
         else g_report.pcCopyFailed = true;
     }
     return true;

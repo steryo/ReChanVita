@@ -178,6 +178,9 @@ Standard (Xbox)
 [FE_NX]
 Nintendo Switch
 
+[FE_PS]
+PlayStation
+
 [FE_CSD]
 STATUSANZEIGE
 
@@ -222,6 +225,86 @@ SPRINGEN
 
 [FE_KBD]
 Tastenbelegung
+
+# PS Vita button remapping
+
+[FE_VBTN]
+Vita-Tasten
+
+[FE_VB_JP]
+Springen:
+
+[FE_VB_PN]
+Schlag:
+
+[FE_VB_KK]
+Tritt:
+
+[FE_VB_GR]
+Greifen:
+
+[FE_VB_DR]
+Hechtrolle:
+
+[FE_VB_ST]
+Seitwaerts:
+
+[FE_VB_CT]
+Konter:
+
+[FE_VB_SD]
+Statusanzeige:
+
+[FE_VB_RST]
+Standard
+
+[FE_VI_NONE]
+Keine
+
+[FE_VI_CRO]
+Kreuz
+
+[FE_VI_CIR]
+Kreis
+
+[FE_VI_SQU]
+Quadrat
+
+[FE_VI_TRI]
+Dreieck
+
+[FE_VI_RTR]
+Rueckseite (Rechts)
+
+[FE_VI_RTL]
+Rueckseite (Links)
+
+[FE_VI_L]
+L
+
+[FE_VI_R]
+R
+
+[FE_VI_SEL]
+Select
+
+[FE_VI_L1]
+L1
+
+[FE_VI_R1]
+R1
+
+[FE_VI_L2]
+L2
+
+[FE_VI_R2]
+R2
+
+[FE_VI_L3]
+L3
+
+[FE_VI_R3]
+R3
 
 [FE_KBACT]
 Aktion

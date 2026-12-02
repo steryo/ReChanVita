@@ -627,11 +627,34 @@ void feCustomMenuMgr::BuildPages() {
 
     auto& feCtrl = AddPage(MenuPage_Controller, "FE_CTL", "Menu_Controller", MenuPage_Options, 0, false, DEF_CONTROLLER_WINDOW_W, DEF_CONTROLLER_WINDOW_H);
     SetEntries(feCtrl, {
+#if defined(RC_PLATFORM_VITA)
+        // No vibration motor on the handheld, and the PSX configurations would
+        // permute the pad behind the Vita Buttons page; both are left out.
+        Button("FE_VBTN", EntryEvent_GoPage, MenuPage_VitaButtons),
+#else
         Toggle("FE_CSH", EntryBinding_Shock),
         List("FE_CCF", EntryBinding_PlayerConfig, 1, 0, 2),
+#endif
         List("FE_BPTS", EntryBinding_ControllerPromptStyle, 1, 0, ControllerPromptStyle_Count - 1),
         Button("FE_BCK", EntryEvent_Back),
                }, 0, 42);
+
+#if defined(RC_PLATFORM_VITA)
+    auto& feVitaButtons = AddPage(MenuPage_VitaButtons, "FE_VBTN", "Menu_GameOption", MenuPage_Controller, 0, false, -1, -1);
+    const s32 vitaInputMax = VitaInputMax();
+    SetEntries(feVitaButtons, {
+        List("FE_VB_JP", EntryBinding_VitaJump, 1, 0, vitaInputMax),
+        List("FE_VB_PN", EntryBinding_VitaPunch, 1, 0, vitaInputMax),
+        List("FE_VB_KK", EntryBinding_VitaKick, 1, 0, vitaInputMax),
+        List("FE_VB_GR", EntryBinding_VitaGrab, 1, 0, vitaInputMax),
+        List("FE_VB_DR", EntryBinding_VitaDiveRoll, 1, 0, vitaInputMax),
+        List("FE_VB_ST", EntryBinding_VitaStrafe, 1, 0, vitaInputMax),
+        List("FE_VB_CT", EntryBinding_VitaCounter, 1, 0, vitaInputMax),
+        List("FE_VB_SD", EntryBinding_VitaStatusDisplay, 1, 0, vitaInputMax),
+        Button("FE_VB_RST", EntryEvent_VitaButtonsReset),
+        Button("FE_BCK", EntryEvent_Back),
+               });
+#endif
 
     auto& feKeyBindings = AddPage(MenuPage_KeyBindings, "FE_KBD", "Menu_Controller", MenuPage_Controller, 1, false,
                                   DEF_KEYBIND_WINDOW_W, DEF_KEYBIND_WINDOW_H);
@@ -2501,6 +2524,12 @@ void feCustomMenuMgr::Confirm() {
             m_quitTimerSec = DEF_QUIT_TIMER_SEC;
             SetPage(MenuPage_Quitting);
             break;
+#if defined(RC_PLATFORM_VITA)
+        case EntryEvent_VitaButtonsReset:
+            if (g_actionInput) g_actionInput->ResetVitaInputs();
+            g_settings.Save(SETTINGS_PATH);
+            break;
+#endif
         case EntryEvent_Credits:
         {
             if (!g_game) break;
@@ -2867,6 +2896,15 @@ void feCustomMenuMgr::Adjust(s32 dir) {
     }
 }
 
+#if defined(RC_PLATFORM_VITA)
+static bool IsVitaButtonBinding(EntryBinding b) {
+    return b >= EntryBinding_VitaJump && b <= EntryBinding_VitaStatusDisplay;
+}
+static Action VitaButtonBindingAction(EntryBinding b) {
+    return kVitaRemapActions[b - EntryBinding_VitaJump];
+}
+#endif
+
 s32 feCustomMenuMgr::GetBoundValue(const Entry& e) const {
     switch (e.binding) {
         case EntryBinding_MusicVol: return g_sound ? (s32)g_sound->flag0 : 100;
@@ -2876,6 +2914,17 @@ s32 feCustomMenuMgr::GetBoundValue(const Entry& e) const {
         case EntryBinding_Shock: return GetShock() ? 1 : 0;
         case EntryBinding_PlayerConfig: return g_inputManager ? (s32)g_inputManager->GetPlayerConfig() : 0;
         case EntryBinding_ControllerPromptStyle: return ControllerPromptManager::GetStyle();
+#if defined(RC_PLATFORM_VITA)
+        case EntryBinding_VitaJump:
+        case EntryBinding_VitaPunch:
+        case EntryBinding_VitaKick:
+        case EntryBinding_VitaGrab:
+        case EntryBinding_VitaDiveRoll:
+        case EntryBinding_VitaStrafe:
+        case EntryBinding_VitaCounter:
+        case EntryBinding_VitaStatusDisplay:
+            return g_actionInput ? g_actionInput->GetVitaInput(VitaButtonBindingAction(e.binding)) : 0;
+#endif
         case EntryBinding_Language: return (s32)g_customText.GetLanguage();
         case EntryBinding_DisplayResolution: return g_display ? g_display->GetResolutionIndex() : 0;
         case EntryBinding_DisplayScreenMode: return g_display ? g_display->GetScreenMode() : Display::GetDefaultScreenMode();
@@ -2967,6 +3016,11 @@ void feCustomMenuMgr::ApplyValue(const Entry& e, s32 v) {
             ReloadControllerPromptTextures();
         }
     }
+#if defined(RC_PLATFORM_VITA)
+    else if (IsVitaButtonBinding(e.binding)) {
+        if (g_actionInput) g_actionInput->AssignVitaInput(VitaButtonBindingAction(e.binding), v);
+    }
+#endif
     else if (e.binding == EntryBinding_DisplayScreenMode) {
         if (g_display) g_display->SetScreenMode(v);
         Display::SetDefaultScreenMode(v);
@@ -3586,6 +3640,12 @@ void feCustomMenuMgr::LoadControllerOverlayTexture() {
     if (m_controllerTexture) {
         return;
     }
+#if defined(RC_PLATFORM_VITA)
+    // The overlay is a picture of an Xbox/Switch pad labelled with the PSX
+    // configuration. On a Vita it shows the wrong device, and the Vita Buttons
+    // page lists the real mapping, so the Controller page goes without it.
+    return;
+#endif
 
     char path[128];
     ControllerPromptManager::BuildOverlayPath(path, (s32)sizeof(path));
@@ -5292,6 +5352,21 @@ void feCustomMenuMgr::RenderCurrentPage() {
                                             selected ? selectedColor.GetBlue8() : normalColor.GetBlue8());
                     g_textManager->PrintString(frameRateText, valueScreenX, rowScreenY);
                 }
+#if defined(RC_PLATFORM_VITA)
+                else if (IsVitaButtonBinding(item.binding)) {
+                    const char* inputText = Localize(VitaInputToken(GetBoundValue(item)));
+
+                    if (!inputText) {
+                        continue;
+                    }
+
+                    g_textManager->SetAlignment(TextAlign_Right);
+                    g_textManager->SetColor(selected ? selectedColor.GetRed8() : normalColor.GetRed8(),
+                                            selected ? selectedColor.GetGreen8() : normalColor.GetGreen8(),
+                                            selected ? selectedColor.GetBlue8() : normalColor.GetBlue8());
+                    g_textManager->PrintString(inputText, valueScreenX, rowScreenY);
+                }
+#endif
                 else if (item.binding == EntryBinding_ControllerPromptStyle) {
                     const s32 style = ClampControllerPromptStyle(GetBoundValue(item));
                     const char* styleText = Localize(kControllerPromptStyles[style].displayToken);

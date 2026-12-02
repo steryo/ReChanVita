@@ -1,3 +1,4 @@
+#include <new>
 #include "gen/common.h"
 #include "snd/sound.h"
 #include "snd/rsevent.h"
@@ -230,18 +231,33 @@ bool Sound::PlayMusicTrackSong(const char* fagPath, u32 songIndex, f32 volume) {
     if (TryPlayMusicOverride(fagPath, volume)) return true;
 #endif
 
-    u32 fileSize = 0;
-    u8* fileData = ReadFileBytes(fagPath, fileSize);
-    if (!fileData) { return false; }
+    // Free the playing track before reading and decoding the next one. Why:
+    // a door in the sewers switches songs inside SEWER1.FAG; with the old
+    // song's 19 MiB PCM still loaded, the file plus the new PCM did not fit in
+    // the Vita's 128 MiB heap (83.5 MiB used), new[] threw std::bad_alloc and
+    // nothing caught it (psp2core: abort under PlayMusicTrackSong) [RAM-bound].
+    // The old song is being replaced anyway, so the gap costs nothing audible.
+    StopMusic();
 
-    // Decoded straight into a buffer the engine adopts: one copy of the PCM,
-    // not three (see RsdFormat::LoadFagOwned).
+    u32 fileSize = 0;
+    u8* fileData = nullptr;
+    s16* pcm = nullptr;
     u32 numFrames = 0;
-    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames, songIndex);
+    try {
+        fileData = ReadFileBytes(fagPath, fileSize);
+        if (!fileData) { return false; }
+        // Decoded straight into a buffer the engine adopts: one copy of the
+        // PCM, not three (see RsdFormat::LoadFagOwned).
+        pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames, songIndex);
+    } catch (const std::bad_alloc&) {
+        LOG_ALWAYS("[audio][RAM-bound] out of memory loading music '%s' song=%u; continuing without music",
+                   fagPath, songIndex);
+        delete[] fileData;
+        return false;
+    }
     delete[] fileData;
     if (!pcm) return false;
 
-    StopMusic();
     musicSample = AudioEngine::AdoptSample(pcm, numFrames, PSX_MUSIC_RATE, 2);
     if (musicSample == AUDIO_SAMPLE_INVALID) return false;
 
@@ -258,24 +274,31 @@ bool Sound::PlayMusicTrack(const char* fagPath, f32 volume) {
     if (TryPlayMusicOverride(fagPath, volume)) return true;
 #endif
 
+    // Stop (and free) any existing music first; see PlayMusicTrackSong.
+    StopMusic();
+
     u32 fileSize = 0;
-    u8* fileData = ReadFileBytes(fagPath, fileSize);
-    if (!fileData) {
-        LOG("Sound: failed to load music '%s'", fagPath);
+    u8* fileData = nullptr;
+    s16* pcm = nullptr;
+    u32 numFrames = 0;
+    try {
+        fileData = ReadFileBytes(fagPath, fileSize);
+        if (!fileData) {
+            LOG("Sound: failed to load music '%s'", fagPath);
+            return false;
+        }
+        pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
+    } catch (const std::bad_alloc&) {
+        LOG_ALWAYS("[audio][RAM-bound] out of memory loading music '%s'; continuing without music", fagPath);
+        delete[] fileData;
         return false;
     }
-
-    u32 numFrames = 0;
-    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
     delete[] fileData;
 
     if (!pcm) {
         LOG("Sound: failed to decode music '%s'", fagPath);
         return false;
     }
-
-    // Stop any existing music
-    StopMusic();
 
     // Hand the decoded PCM to the engine without a copy (stereo for FAG)
     musicSample = AudioEngine::AdoptSample(pcm, numFrames, PSX_MUSIC_RATE, 2);
@@ -304,14 +327,23 @@ bool Sound::PreloadMusicTrack(const char* fagPath, f32 volume) {
     }
 
     u32 fileSize = 0;
-    u8* fileData = ReadFileBytes(fagPath, fileSize);
-    if (!fileData) {
-        LOG("Sound: failed to load music '%s'", fagPath);
+    u8* fileData = nullptr;
+    s16* pcm = nullptr;
+    u32 numFrames = 0;
+    try {
+        fileData = ReadFileBytes(fagPath, fileSize);
+        if (!fileData) {
+            LOG("Sound: failed to load music '%s'", fagPath);
+            return false;
+        }
+        pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
+    } catch (const std::bad_alloc&) {
+        // The hub track is still playing during a level preload; failing the
+        // preload leaves the level silent instead of aborting the game.
+        LOG_ALWAYS("[audio][RAM-bound] out of memory preloading music '%s'; continuing without music", fagPath);
+        delete[] fileData;
         return false;
     }
-
-    u32 numFrames = 0;
-    s16* pcm = RsdFormat::LoadFagOwned(fileData, fileSize, numFrames);
     delete[] fileData;
 
     if (!pcm) {

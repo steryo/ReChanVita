@@ -1,4 +1,7 @@
 #include "pc/inputaction.h"
+#if defined(RC_PLATFORM_VITA)
+#include <psp2/kernel/sysmem.h>
+#endif
 #include "p3d/input.h"
 #include "pddi/pddidev.h"
 #include "gen/control.h"
@@ -306,7 +309,127 @@ ActionInput::ActionInput() {
     bindings[ACTION_MENU_CONFIRM] = { { KEY_ENTER, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::A, GpBtn::NONE, GpAxis::NONE, 0 };
     bindings[ACTION_MENU_BACK] = { { KEY_ESCAPE, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, kDefaultMenuBackGamepadButton, GpBtn::NONE, GpAxis::NONE, 0 };
     bindings[ACTION_MENU_CLEAR] = { { KEY_DELETE, 0 }, { MouseBtn::NONE, MouseBtn::NONE }, GpBtn::Y, GpBtn::NONE, GpAxis::NONE, 0 };
+
+#if defined(RC_PLATFORM_VITA)
+    ResetVitaInputs();
+#endif
 }
+
+#if defined(RC_PLATFORM_VITA)
+const Action kVitaRemapActions[kVitaRemapActionCount] = {
+    ACTION_JUMP, ACTION_PUNCH, ACTION_KICK, ACTION_GRAB,
+    ACTION_DIVE_ROLL, ACTION_STRAFE, ACTION_COUNTER, ACTION_STATUS_DISPLAY,
+};
+
+static bool IsVitaRemapAction(Action action) {
+    for (Action a : kVitaRemapActions) {
+        if (a == action) return true;
+    }
+    return false;
+}
+
+bool VitaIsTV() {
+    static const bool tv = sceKernelIsPSVitaTV() != 0;
+    return tv;
+}
+
+s32 VitaInputMax() {
+    return VitaIsTV() ? VitaInput_R3 : VitaInput_RearLeft;
+}
+
+s32 VitaInputDefault(Action action) {
+    switch (action) {
+        case ACTION_JUMP:      return VitaInput_Cross;
+        case ACTION_PUNCH:     return VitaInput_Square;
+        case ACTION_KICK:      return VitaInput_Triangle;
+        case ACTION_GRAB:      return VitaInput_Circle;
+        case ACTION_DIVE_ROLL: return VitaInput_R;
+        case ACTION_STRAFE:    return VitaInput_RearRight;     // R2 on a PS TV
+        case ACTION_COUNTER:   return VitaInput_L;
+        // Handheld: no L2, and the PSX game never used Select. PS TV: L2.
+        case ACTION_STATUS_DISPLAY: return VitaIsTV() ? VitaInput_RearLeft : VitaInput_Select;
+        default:               return VitaInput_None;
+    }
+}
+
+const char* VitaInputToken(s32 input) {
+    const bool tv = VitaIsTV();
+    switch (input) {
+        case VitaInput_Cross:     return "FE_VI_CRO";
+        case VitaInput_Circle:    return "FE_VI_CIR";
+        case VitaInput_Square:    return "FE_VI_SQU";
+        case VitaInput_Triangle:  return "FE_VI_TRI";
+        case VitaInput_L:         return tv ? "FE_VI_L1" : "FE_VI_L";
+        case VitaInput_R:         return tv ? "FE_VI_R1" : "FE_VI_R";
+        case VitaInput_Select:    return "FE_VI_SEL";
+        case VitaInput_RearRight: return tv ? "FE_VI_R2" : "FE_VI_RTR";
+        case VitaInput_RearLeft:  return tv ? "FE_VI_L2" : "FE_VI_RTL";
+        case VitaInput_L3:        return "FE_VI_L3";
+        case VitaInput_R3:        return "FE_VI_R3";
+        default:                  return "FE_VI_NONE";
+    }
+}
+
+s32 ActionInput::GetVitaInput(Action action) const {
+    if (action < 0 || action >= ACTION_COUNT) return VitaInput_None;
+    return vitaInput[action];
+}
+
+void ActionInput::SetVitaInput(Action action, s32 input) {
+    if (!IsVitaRemapAction(action)) return;
+    if (input < VitaInput_None || input > VitaInputMax()) input = VitaInputDefault(action);
+    vitaInput[action] = input;
+    ApplyVitaInput(action);
+}
+
+void ActionInput::AssignVitaInput(Action action, s32 input) {
+    if (!IsVitaRemapAction(action)) return;
+    if (input < VitaInput_None || input > VitaInputMax()) return;
+    const s32 previous = vitaInput[action];
+    if (input != VitaInput_None) {
+        for (Action other : kVitaRemapActions) {
+            if (other != action && vitaInput[other] == input) {
+                vitaInput[other] = previous;
+                ApplyVitaInput(other);
+            }
+        }
+    }
+    vitaInput[action] = input;
+    ApplyVitaInput(action);
+}
+
+void ActionInput::ResetVitaInputs() {
+    for (Action a : kVitaRemapActions) {
+        vitaInput[a] = VitaInputDefault(a);
+        ApplyVitaInput(a);
+    }
+}
+
+// Gamepad side of the binding only; the keyboard/mouse slots are untouched.
+void ActionInput::ApplyVitaInput(Action action) {
+    ActionBinding& b = bindings[action];
+    b.gamepadButton = GpBtn::NONE;
+    b.gamepadButton2 = GpBtn::NONE;
+    b.gamepadAxis = GpAxis::NONE;
+    b.axisThreshold = 0.0f;
+    switch (vitaInput[action]) {
+        case VitaInput_Cross:     b.gamepadButton = GpBtn::A; break;
+        case VitaInput_Circle:    b.gamepadButton = GpBtn::B; break;
+        case VitaInput_Square:    b.gamepadButton = GpBtn::X; break;
+        case VitaInput_Triangle:  b.gamepadButton = GpBtn::Y; break;
+        case VitaInput_L:         b.gamepadButton = GpBtn::LB; break;
+        case VitaInput_R:         b.gamepadButton = GpBtn::RB; break;
+        case VitaInput_Select:    b.gamepadButton = GpBtn::Back; break;
+        case VitaInput_L3:        b.gamepadButton = GpBtn::LStick; break;
+        case VitaInput_R3:        b.gamepadButton = GpBtn::RStick; break;
+        // vitaGamepad reports the rear panel halves (PS TV: L2/R2) as the
+        // trigger axes, released = -1.
+        case VitaInput_RearRight: b.gamepadAxis = GpAxis::RTrigger; b.axisThreshold = 0.5f; break;
+        case VitaInput_RearLeft:  b.gamepadAxis = GpAxis::LTrigger; b.axisThreshold = 0.5f; break;
+        default: break;
+    }
+}
+#endif
 
 bool ActionInput::PollAction(Action action, PlatformInput* platform) const {
     const ActionBinding& b = bindings[action];

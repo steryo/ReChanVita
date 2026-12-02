@@ -178,6 +178,9 @@ Default (Xbox)
 [FE_NX]
 Nintendo Switch
 
+[FE_PS]
+PlayStation
+
 [FE_CSD]
 STATUS DISPLAY
 
@@ -222,6 +225,86 @@ JUMP
 
 [FE_KBD]
 Key Bindings
+
+# PS Vita button remapping
+
+[FE_VBTN]
+Vita Buttons
+
+[FE_VB_JP]
+Jump:
+
+[FE_VB_PN]
+Punch:
+
+[FE_VB_KK]
+Kick:
+
+[FE_VB_GR]
+Grab:
+
+[FE_VB_DR]
+Dive Roll:
+
+[FE_VB_ST]
+Strafe:
+
+[FE_VB_CT]
+Counter:
+
+[FE_VB_SD]
+Status Display:
+
+[FE_VB_RST]
+Reset to Defaults
+
+[FE_VI_NONE]
+None
+
+[FE_VI_CRO]
+Cross
+
+[FE_VI_CIR]
+Circle
+
+[FE_VI_SQU]
+Square
+
+[FE_VI_TRI]
+Triangle
+
+[FE_VI_RTR]
+Rear Touch (Right)
+
+[FE_VI_RTL]
+Rear Touch (Left)
+
+[FE_VI_L]
+L
+
+[FE_VI_R]
+R
+
+[FE_VI_SEL]
+Select
+
+[FE_VI_L1]
+L1
+
+[FE_VI_R1]
+R1
+
+[FE_VI_L2]
+L2
+
+[FE_VI_R2]
+R2
+
+[FE_VI_L3]
+L3
+
+[FE_VI_R3]
+R3
 
 [FE_KBACT]
 Action

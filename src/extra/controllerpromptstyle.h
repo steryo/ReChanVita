@@ -6,6 +6,9 @@
 enum ControllerPromptStyle : s32 {
     ControllerPromptStyle_Default = 0, // Xbox-style glyphs
     ControllerPromptStyle_Switch,
+#if defined(RC_PLATFORM_VITA)
+    ControllerPromptStyle_PlayStation,   // Vita only: no overlay image, sheet only
+#endif
     ControllerPromptStyle_Count,
 };
 
@@ -17,10 +20,15 @@ struct ControllerPromptStyleInfo {
 static constexpr ControllerPromptStyleInfo kControllerPromptStyles[ControllerPromptStyle_Count] = {
     { "default", "FE_DEFX" },
     { "switch",  "FE_NX" },
+#if defined(RC_PLATFORM_VITA)
+    { "ps",      "FE_PS" },
+#endif
 };
 
 #if defined(RC_PLATFORM_SWITCH)
 static constexpr ControllerPromptStyle kDefaultControllerPromptStyle = ControllerPromptStyle_Switch;
+#elif defined(RC_PLATFORM_VITA)
+static constexpr ControllerPromptStyle kDefaultControllerPromptStyle = ControllerPromptStyle_PlayStation;
 #else
 static constexpr ControllerPromptStyle kDefaultControllerPromptStyle = ControllerPromptStyle_Default;
 #endif

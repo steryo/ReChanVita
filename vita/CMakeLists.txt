@@ -22,7 +22,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 set(VITA_APP_NAME "ReChanVita")
 # Title IDs are 4 uppercase letters + 5 digits. The digits echo SLUS-00684.
 set(VITA_TITLEID  "RCHN00684")
-set(VITA_VERSION  "00.30")   # ReChanVita 0.3
+set(VITA_VERSION  "00.40")   # ReChanVita 0.4
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # For the editor's clangd: real Vita include paths instead of false errors.
@@ -150,6 +150,20 @@ foreach(f icon0.png livearea/contents/bg.png livearea/contents/startup.png
   list(APPEND PACK_ADD_ARGS -a "${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/${f}=sce_sys/${f}")
   list(APPEND PACK_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/${f}")
 endforeach()
+
+# Content stamp of pc/, shipped as app0:pc/.vpk_build (see pcstamp.cmake).
+set(PC_LIST ${CMAKE_CURRENT_BINARY_DIR}/pc_files.txt)
+string(REPLACE ";" "\n" PC_LIST_TEXT "${PC_FILES}")
+file(WRITE ${PC_LIST} "${PC_LIST_TEXT}\n")
+set(PC_STAMP ${CMAKE_CURRENT_BINARY_DIR}/pc_stamp.txt)
+add_custom_command(OUTPUT ${PC_STAMP}
+  COMMAND ${CMAKE_COMMAND} -DLIST=${PC_LIST} -DROOT=${ROOT} -DOUT=${PC_STAMP}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/pcstamp.cmake
+  DEPENDS ${PACK_DEPS} ${PC_LIST} ${CMAKE_CURRENT_SOURCE_DIR}/pcstamp.cmake
+  COMMENT "Hashing pc/ support files"
+  VERBATIM)
+list(APPEND PACK_ADD_ARGS -a "${PC_STAMP}=pc/.vpk_build")
+list(APPEND PACK_DEPS ${PC_STAMP})
 
 set(SFO ${CMAKE_CURRENT_BINARY_DIR}/param.sfo)
 set(VPK ${CMAKE_CURRENT_BINARY_DIR}/ReChanVita.vpk)

@@ -30,6 +30,9 @@ enum MenuPage : s32 {
     MenuPage_Controls,
     MenuPage_Controller,
     MenuPage_KeyBindings,
+#if defined(RC_PLATFORM_VITA)
+    MenuPage_VitaButtons,
+#endif
     MenuPage_Display,
     MenuPage_Sound,
 #if NEW_CHEATS
@@ -106,6 +109,17 @@ enum EntryBinding : u8 {
     EntryBinding_CheatStuntquake,
     EntryBinding_CheatMirrorWorld,
 #endif
+#if defined(RC_PLATFORM_VITA)
+    // Same order as kVitaRemapActions (inputaction.h).
+    EntryBinding_VitaJump,
+    EntryBinding_VitaPunch,
+    EntryBinding_VitaKick,
+    EntryBinding_VitaGrab,
+    EntryBinding_VitaDiveRoll,
+    EntryBinding_VitaStrafe,
+    EntryBinding_VitaCounter,
+    EntryBinding_VitaStatusDisplay,
+#endif
 };
 
 enum EntryEvent : u8 {
@@ -134,6 +148,9 @@ enum EntryEvent : u8 {
     EntryEvent_ScanForAssets,
     EntryEvent_ExtractAssets,
     EntryEvent_QuitFromAssetCheck,
+#if defined(RC_PLATFORM_VITA)
+    EntryEvent_VitaButtonsReset,
+#endif
 };
 
 #define MAX_ENTRIES_PER_MENU (12)

@@ -37,15 +37,19 @@ public:
     void OnCreate(u32 handle, int w, int h, const u16* data);
     void OnDestroy(u32 handle);
     void OnUpdateFull(u32 handle, int w, int h, const u16* data);
-    void OnUpdateRect(u32 handle, int x, int y, int w, int h, int srcPitchTexels, const u16* data);
+    // False when the rect matched the shadow byte for byte (nothing to upload).
+    bool OnUpdateRect(u32 handle, int x, int y, int w, int h, int srcPitchTexels, const u16* data);
 
     // Selects the VRAM texture the following draws decode from. False when no
     // shadow exists for it (the caller then draws with the decode shader).
     bool Bind(u32 handle);
 
     // Writes 2 floats per vertex (atlas UV) into outUV. False when the atlas
-    // has no room for this buffer's rectangles.
-    bool MapVertices(const u8* verts, u32 count, u32 stride, u32 uvOff, u32 tiOff, float* outUV);
+    // has no room for this buffer's rectangles. With useOverride, every vertex
+    // samples (overrideTpage, overrideCba) instead of its own texinfo, the way
+    // the decode shader treats uTexInfoOverride (weffect CLUT animation).
+    bool MapVertices(const u8* verts, u32 count, u32 stride, u32 uvOff, u32 tiOff, float* outUV,
+                     bool useOverride = false, int overrideTpage = -1, int overrideCba = 0);
 
     void Reset(const char* why);
     // Dev-only (autotest): raw dump of the bound VRAM shadow (int w, int h,
@@ -71,14 +75,18 @@ private:
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // inclusive texel rect inside the page
         int ax = 0, ay = 0;                     // atlas position
         bool dirty = false;
+        int dirtyR0 = 0, dirtyR1 = 0;          // rows to re-decode, relative to y0
     };
     struct Shelf {
         int y = 0, h = 0, x = 0;
     };
 
     bool Allocate(int w, int h, int& ax, int& ay);
-    void Decode(const Entry& e);
-    bool Overlaps(const Entry& e, int x, int y, int w, int h) const;
+    // Rows r0..r1 of the entry (relative to y0); r1 < 0 means through the last row.
+    void Decode(const Entry& e, int r0 = 0, int r1 = -1);
+    void MarkRows(Entry& e, int r0, int r1);
+    void MarkIfOverlaps(Entry& e, int x, int y, int w, int h);
+    bool ApplyRow(u32 handle, int dy, int x0, u16* dst, const u16* src, int n);
 
     unsigned int atlasTex = 0;
     unsigned int generation = 1;

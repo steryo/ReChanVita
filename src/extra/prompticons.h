@@ -153,6 +153,17 @@ public:
         if (useGamepad) {
             const s32 button = g_actionInput ? g_actionInput->GetGamepadButtonBinding(action) : GpBtn::NONE;
             CopyText(out.fallback, (s32)sizeof(out.fallback), GamepadButtonToLabel(button));
+#if defined(RC_PLATFORM_VITA)
+            // Actions on the rear panel (PS TV: L2/R2) have no button, only an
+            // axis; name them instead of showing nothing.
+            if (button == GpBtn::NONE && g_actionInput) {
+                const s32 vi = g_actionInput->GetVitaInput(action);
+                const char* label = nullptr;
+                if (vi == VitaInput_RearRight) label = VitaIsTV() ? "R2" : "Rear Touch";
+                else if (vi == VitaInput_RearLeft) label = VitaIsTV() ? "L2" : "Rear Touch";
+                if (label) CopyText(out.fallback, (s32)sizeof(out.fallback), label);
+            }
+#endif
 
             SheetState& sheet = GetXboxSheet();
             if (!EnsureSheetLoaded(sheet, false)) {
@@ -386,6 +397,28 @@ private:
     }
 
     static const char* GamepadButtonToLabel(s32 button) {
+#if defined(RC_PLATFORM_VITA)
+        if (ControllerPromptManager::GetStyle() == (s32)ControllerPromptStyle_PlayStation) {
+            switch (button) {
+                case GpBtn::A: return "Cross";
+                case GpBtn::B: return "Circle";
+                case GpBtn::X: return "Square";
+                case GpBtn::Y: return "Triangle";
+                case GpBtn::LB: return VitaIsTV() ? "L1" : "L";
+                case GpBtn::RB: return VitaIsTV() ? "R1" : "R";
+                case GpBtn::Back: return "Select";
+                case GpBtn::Start: return "Start";
+                case GpBtn::LStick: return "L3";
+                case GpBtn::RStick: return "R3";
+                case GpBtn::DpadLeft:
+                case GpBtn::DpadRight:
+                case GpBtn::DpadUp:
+                case GpBtn::DpadDown:
+                    return "D-Pad";
+                default: return nullptr;
+            }
+        }
+#endif
         switch (button) {
             case GpBtn::A: return "A";
             case GpBtn::B: return "B";

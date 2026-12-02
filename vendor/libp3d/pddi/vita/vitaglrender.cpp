@@ -470,6 +470,7 @@ struct vitaPrimBufferPoolEntry {
     u32 vertexCapacity, indexCapacity;
 };
 static std::vector<vitaPrimBufferPoolEntry> s_primBufferPool;
+static constexpr size_t kPoolMaxBytes = 32 * 1024;
 
 static u32 StrideFor(u32 format) {
     u32 stride = 0;
@@ -521,7 +522,15 @@ vitaPrimBuffer::~vitaPrimBuffer() {
     if (cacheUVVBO) glDeleteBuffers(1, &cacheUVVBO);
     if (cacheVAO) glDeleteVertexArrays(1, &cacheVAO);
     if (!vao) return;
-    if (s_primBufferPool.size() < 256) {
+    // Pool only small buffers (effects, trails: the per-primitive churn the
+    // pool exists for). Why: the block geometry cache made world blocks
+    // release 100+ KiB buffers on every level change; pooled, a small effect
+    // later reused one (the pool matches format, not size) and kept its
+    // storage alive, so up to 256 large buffers piled up. Hardware: vitaGL RAM
+    // pool 20 -> 6 MiB free over 12 levels with CDRAM at 0, then a crash; the
+    // C heap stayed flat [VMEM-bound].
+    const size_t bytes = (size_t)vertexCapacity * stride + (size_t)indexCapacity * sizeof(u16);
+    if (bytes <= kPoolMaxBytes && s_primBufferPool.size() < 256) {
         s_primBufferPool.push_back({ vertexFormat, vao, vbo, ebo, vertexCapacity, indexCapacity });
         return;
     }
@@ -726,25 +735,35 @@ void vitaPrimBuffer::SetIndices(const u16* indices, u32 count) {
     glBindVertexArray(0);
 }
 
-unsigned int vitaPrimBuffer::PrepareCacheVAO(VitaTexCache& cache) {
+unsigned int vitaPrimBuffer::PrepareCacheVAO(VitaTexCache& cache, bool texOverride, u32 texOverrideWord) {
     if (!(vertexFormat & PDDI_V_UV) || !(vertexFormat & PDDI_V_TEXINFO) ||
         !(vertexFormat & PDDI_V_POSITION) || cpuVerts.empty()) {
         return 0;
     }
-    if (cacheGen == cache.Generation() && cacheSerial == uploadSerial) return cacheOK ? cacheVAO : 0;
+    if (!texOverride) texOverrideWord = 0;
+    if (cacheGen == cache.Generation() && cacheSerial == uploadSerial &&
+        cacheOverrideOn == texOverride && cacheOverrideWord == texOverrideWord) {
+        return cacheOK ? cacheVAO : 0;
+    }
+    const int ovTpage = (int)((texOverrideWord >> 16) & 0xFFFFu);
+    const int ovCba = (int)(texOverrideWord & 0xFFFFu);
 
     const SceUInt64 t0 = sceKernelGetProcessTimeWide();
     const u32 count = (u32)(cpuVerts.size() / stride);
     cacheUV.resize((size_t)count * 2);
-    bool ok = cache.MapVertices(cpuVerts.data(), count, stride, uvOff, tiOff, cacheUV.data());
+    bool ok = cache.MapVertices(cpuVerts.data(), count, stride, uvOff, tiOff, cacheUV.data(),
+                                texOverride, ovTpage, ovCba);
     if (!ok) {
         cache.Reset("atlas full");
-        ok = cache.MapVertices(cpuVerts.data(), count, stride, uvOff, tiOff, cacheUV.data());
+        ok = cache.MapVertices(cpuVerts.data(), count, stride, uvOff, tiOff, cacheUV.data(),
+                               texOverride, ovTpage, ovCba);
     }
     cache.CountUvRebuild();
     g_split.uvMapUs += sceKernelGetProcessTimeWide() - t0;
     cacheGen = cache.Generation();
     cacheSerial = uploadSerial;
+    cacheOverrideOn = texOverride;
+    cacheOverrideWord = texOverrideWord;
     cacheOK = ok;
     if (!ok) return 0;
 
@@ -967,6 +986,15 @@ void vitaDisplay::SwapBuffers() {
         }
 #endif
     }
+    // Re-decode the atlas entries VRAM writes dirtied this frame, once. Why
+    // here: the SGX is tile-based, so every fragment of the frame is shaded
+    // after the scene ends (inside vglSwapBuffers), reading whatever the atlas
+    // holds then. Decoding before each draw bought nothing visible: where
+    // several water surfaces swap palettes into one CLUT slot during the frame,
+    // only the last decode was ever seen, and the per-draw decodes cost up to
+    // ~45 ms a frame (hardware: 11k decodes/s, 15.7M texels/s, 18 fps)
+    // [CPU-bound].
+    g_texCache.FlushDirty();
 #if defined(RC_VITA_DEV_TOOLS)
     {
         // Dev-only (Vita3K, where keys cannot be sent): ux0:data/rechan/dump_test
@@ -1570,7 +1598,9 @@ void vitaContext::UpdateVRAMTexture(u32 handle, int w, int h, const u16* data) {
 void vitaContext::UpdateVRAMTextureRect(u32 handle, int x, int y, int w, int h,
                                         int srcPitchTexels, const u16* data) {
     if (!handle || !data || w <= 0 || h <= 0) return;
-    g_texCache.OnUpdateRect(handle, x, y, w, h, srcPitchTexels, data);
+    // Unchanged re-uploads (most per-frame palette writes) skip the GL upload
+    // too: vitaGL copies the whole 1 MiB VRAM texture when the GPU still uses it.
+    if (!g_texCache.OnUpdateRect(handle, x, y, w, h, srcPitchTexels, data)) return;
     glBindTexture(GL_TEXTURE_2D, handle);
     static unsigned int s_rectLogs = 0;
     if (s_rectLogs < 24) {
@@ -1616,13 +1646,22 @@ void vitaContext::DrawPrimBuffer(pddiPrimBuffer* buffer, u32 indexOffset, u32 in
     const u32 count = indexCount ? indexCount : buffer->GetIndexCount();
     const void* indexPtr = reinterpret_cast<const void*>(static_cast<uintptr_t>(indexOffset) * sizeof(u16));
 
-    // Default view: texture cache. Texinfo-override draws (weffect) and buffers
-    // the cache cannot map fall through to the decode shader below.
-    if (s_testMode == kViewCache && programCache && vramHandle && !texInfoOverrideEnabled &&
+    // Default view: texture cache. Buffers the cache cannot map fall through to
+    // the decode shader below.
+    //
+    // Texinfo-override draws (weffect CLUT animation: sewer water, ripples)
+    // used to fall through too. The decode shader costs ~13x the cache shader
+    // per pixel (hub: 57 ms vs 4.5 ms GPU), so a water surface covering the
+    // screen dropped the frame rate wherever it was visible [GPU-bound]. They
+    // now map to the override's (tpage, cba); each palette step is one more
+    // atlas entry, decoded once and reused for the rest of the cycle.
+    if (s_testMode == kViewCache && programCache && vramHandle &&
         g_texCache.Ready() && g_texCache.Bind(vramHandle)) {
-        const unsigned int cvao = static_cast<vitaPrimBuffer*>(buffer)->PrepareCacheVAO(g_texCache);
+        const unsigned int cvao = static_cast<vitaPrimBuffer*>(buffer)->PrepareCacheVAO(
+            g_texCache, texInfoOverrideEnabled, texInfoOverrideWord);
         if (cvao) {
-            g_texCache.FlushDirty();
+            // Dirty entries are re-decoded once, just before the swap (see
+            // there), not before every draw.
             glUseProgram(programCache);
             if (HasLoc(uCacheMVP)) glUniformMatrix4fv(uCacheMVP, 1, GL_FALSE, mvp.Data());
             if (HasLoc(uCacheAlphaScale)) glUniform1f(uCacheAlphaScale, alphaScale);

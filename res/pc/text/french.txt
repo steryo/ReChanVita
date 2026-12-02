@@ -178,6 +178,9 @@ Standard (Xbox)
 [FE_NX]
 Nintendo Switch
 
+[FE_PS]
+PlayStation
+
 [FE_CSD]
 AFFICHAGE ETAT
 
@@ -222,6 +225,86 @@ SAUTER
 
 [FE_KBD]
 Affectation Touches
+
+# PS Vita button remapping
+
+[FE_VBTN]
+Boutons Vita
+
+[FE_VB_JP]
+Sauter :
+
+[FE_VB_PN]
+Coup de Poing :
+
+[FE_VB_KK]
+Coup de Pied :
+
+[FE_VB_GR]
+Saisir :
+
+[FE_VB_DR]
+Roulade :
+
+[FE_VB_ST]
+Pas Lateral :
+
+[FE_VB_CT]
+Contre :
+
+[FE_VB_SD]
+Statut :
+
+[FE_VB_RST]
+Par Defaut
+
+[FE_VI_NONE]
+Aucun
+
+[FE_VI_CRO]
+Croix
+
+[FE_VI_CIR]
+Rond
+
+[FE_VI_SQU]
+Carre
+
+[FE_VI_TRI]
+Triangle
+
+[FE_VI_RTR]
+Arriere (Droite)
+
+[FE_VI_RTL]
+Arriere (Gauche)
+
+[FE_VI_L]
+L
+
+[FE_VI_R]
+R
+
+[FE_VI_SEL]
+Select
+
+[FE_VI_L1]
+L1
+
+[FE_VI_R1]
+R1
+
+[FE_VI_L2]
+L2
+
+[FE_VI_R2]
+R2
+
+[FE_VI_L3]
+L3
+
+[FE_VI_R3]
+R3
 
 [FE_KBACT]
 Action
