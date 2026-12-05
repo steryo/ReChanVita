@@ -456,6 +456,12 @@ Anti-Aliasing:
 [FE_DSH]
 Dynamische Schatten:
 
+[FE_HUDS]
+HUD-Groesse:
+
+[FE_CMBS]
+Combo-Textgroesse:
+
 [FE_DSS]
 Schattenweichheit:
 

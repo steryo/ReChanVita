@@ -22,7 +22,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 set(VITA_APP_NAME "ReChanVita")
 # Title IDs are 4 uppercase letters + 5 digits. The digits echo SLUS-00684.
 set(VITA_TITLEID  "RCHN00684")
-set(VITA_VERSION  "00.40")   # ReChanVita 0.4
+set(VITA_VERSION  "00.50")   # ReChanVita 0.5
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # For the editor's clangd: real Vita include paths instead of false errors.

@@ -230,10 +230,17 @@ static s32 ClampCircleSegments(s32 segments) {
     return segments;
 }
 
+static f32 s_xfScale = 1.0f;
+static f32 s_xfOriginX = 0.0f;
+static f32 s_xfOriginY = 0.0f;
+
+static inline f32 XfX(f32 x) { return s_xfOriginX + (x - s_xfOriginX) * s_xfScale; }
+static inline f32 XfY(f32 y) { return s_xfOriginY + (y - s_xfOriginY) * s_xfScale; }
+
 static void QueueBatchedVertex(f32 x, f32 y,
                                f32 u, f32 v,
                                u8 r, u8 g, u8 b, u8 a) {
-    s_pendingPrimitiveVerts.push_back({ x, y, u, v, r, g, b, a });
+    s_pendingPrimitiveVerts.push_back({ XfX(x), XfY(y), u, v, r, g, b, a });
 }
 
 static void FlushPendingPrimitiveBatch() {
@@ -458,6 +465,18 @@ void ScreenDraw::EndBatch() {
     }
 }
 
+void ScreenDraw::SetTransform(f32 scale, f32 originX, f32 originY) {
+    s_xfScale = (scale > 0.0f) ? scale : 1.0f;
+    s_xfOriginX = originX;
+    s_xfOriginY = originY;
+}
+
+void ScreenDraw::ResetTransform() {
+    s_xfScale = 1.0f;
+    s_xfOriginX = 0.0f;
+    s_xfOriginY = 0.0f;
+}
+
 void ScreenDraw::SetScissor(s32 x, s32 y, s32 w, s32 h) {
     // Scissor changes rasterization state, so pending triangles must be drawn
     // before changing it. This keeps ordering correct inside a ScreenDraw batch.
@@ -628,7 +647,7 @@ void ScreenDraw::DrawShaderQuad(pddiBaseShader* shader, f32 x, f32 y, f32 w, f32
 
     Mat4 prev = BeginOverlay(canvasW, canvasH);
     p3d::context->SetBlendMode(blendMode);
-    p3d::context->DrawQuad(shader, x, y, w, h, u0, v0, u1, v1);
+    p3d::context->DrawQuad(shader, XfX(x), XfY(y), w * s_xfScale, h * s_xfScale, u0, v0, u1, v1);
     EndOverlay(prev);
 }
 
@@ -758,10 +777,10 @@ void ScreenDraw::DrawGouraudQuad(f32 x0, f32 y0, u8 r0, u8 g0, u8 b0, u8 a0,
     p3d::context->SetBlendMode(PDDI_BLEND_ALPHA);
 
     p3d::context->DrawGouraudQuad(
-        x0, y0, r0 / 255.0f, g0 / 255.0f, b0 / 255.0f, a0 / 255.0f,
-        x1, y1, r1 / 255.0f, g1 / 255.0f, b1 / 255.0f, a1 / 255.0f,
-        x2, y2, r2 / 255.0f, g2 / 255.0f, b2 / 255.0f, a2 / 255.0f,
-        x3, y3, r3 / 255.0f, g3 / 255.0f, b3 / 255.0f, a3 / 255.0f);
+        XfX(x0), XfY(y0), r0 / 255.0f, g0 / 255.0f, b0 / 255.0f, a0 / 255.0f,
+        XfX(x1), XfY(y1), r1 / 255.0f, g1 / 255.0f, b1 / 255.0f, a1 / 255.0f,
+        XfX(x2), XfY(y2), r2 / 255.0f, g2 / 255.0f, b2 / 255.0f, a2 / 255.0f,
+        XfX(x3), XfY(y3), r3 / 255.0f, g3 / 255.0f, b3 / 255.0f, a3 / 255.0f);
 
     EndOverlay(prev);
 }

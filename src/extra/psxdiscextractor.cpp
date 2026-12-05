@@ -400,17 +400,68 @@ void PsxDiscExtractor::ScanThreadFunc() {
     p3d::io::CreateDirectories(kDiscImageDir);
 
     m_candidates.clear();
+    std::vector<std::string> found;
     if (p3d::io::DirExists(kDiscImageDir)) {
         for (const p3d::io::DirEntryInfo& entry : p3d::io::ListDirectory(kDiscImageDir, /*recursive=*/false)) {
             if (entry.isDirectory) continue;
             const size_t dot = entry.name.find_last_of('.');
             const std::string ext = (dot != std::string::npos) ? ToLower(entry.name.substr(dot)) : std::string();
-            if (ext == ".bin" || ext == ".iso") {
-                m_candidates.push_back(entry.fullPath);
+            if (ext != ".bin" && ext != ".iso") continue;
+
+            // Hidden files are never disc images: macOS writes a 4 KiB "._<name>.bin"
+            // AppleDouble companion next to every file copied from a Mac (or through a
+            // Mac-formatted card reader), and VitaShell/Windows do not show it.
+            if (!entry.name.empty() && entry.name[0] == '.') {
+                LOG_ALWAYS("[PsxDiscExtractor] scan: skipping hidden file %s", entry.name.c_str());
+                continue;
             }
+            // A PSX disc image is hundreds of MiB; anything under 1 MiB is a stray file.
+            s64 size = -1;
+            {
+                p3d::io::FileHandle fh;
+                if (fh.Open(entry.fullPath, p3d::io::FileHandle::Mode::Read, /*resolveCase=*/false)) {
+                    size = fh.Size();
+                }
+            }
+            if (size >= 0 && size < (s64)1024 * 1024) {
+                LOG_ALWAYS("[PsxDiscExtractor] scan: skipping %s (%lld bytes, too small for a disc image)",
+                           entry.name.c_str(), (long long)size);
+                continue;
+            }
+            if (std::find(found.begin(), found.end(), entry.fullPath) != found.end()) {
+                LOG_ALWAYS("[PsxDiscExtractor] scan: directory listing returned %s twice", entry.name.c_str());
+                continue;
+            }
+            LOG_ALWAYS("[PsxDiscExtractor] scan: candidate %s (%lld bytes)", entry.name.c_str(), (long long)size);
+            found.push_back(entry.fullPath);
+        }
+    }
+    std::sort(found.begin(), found.end());
+
+    if (found.size() > 1) {
+        // Several images: keep the one that really is SLUS-00684, judged by its SYSTEM.CNF.
+        // Only directory sectors are read, so this is quick even on a 600 MiB image.
+        std::vector<std::string> matching;
+        for (const std::string& path : found) {
+            std::string serial;
+            try {
+                IsoReader reader(path);
+                std::vector<DirEntry> allEntries;
+                WalkTree(reader, ReadRoot(reader), allEntries);
+                if (!TryReadBootSerial(reader, allEntries, serial)) serial = "(no SYSTEM.CNF)";
+            }
+            catch (const std::exception& e) {
+                serial = std::string("(unreadable: ") + e.what() + ")";
+            }
+            LOG_ALWAYS("[PsxDiscExtractor] scan: %s -> %s", path.c_str(), serial.c_str());
+            if (serial == kExpectedSerial) matching.push_back(path);
+        }
+        if (!matching.empty()) {
+            found.assign(1, matching[0]);
         }
     }
 
+    m_candidates = found;
     if (m_candidates.empty()) {
         m_state = State::ScanNoneFound;
     }
@@ -418,6 +469,7 @@ void PsxDiscExtractor::ScanThreadFunc() {
         m_state = State::ScanMultipleFound;
     }
     else {
+        LOG_ALWAYS("[PsxDiscExtractor] scan: using %s", m_candidates[0].c_str());
         m_state = State::ScanFoundOne;
     }
 }

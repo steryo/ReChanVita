@@ -1,5 +1,6 @@
 #include "gen/common.h"
 #include "fecustommenumgr.h"
+#include "extra/customhudmgr.h"
 #include <cstdlib>
 #include "gen/display.h"
 #include "pc/inputaction.h"
@@ -483,6 +484,32 @@ static s32 MsaaSamplesToOptionIndex(s32 samples) {
     return bestIndex;
 }
 
+#if defined(RC_PLATFORM_VITA)
+static bool IsVitaButtonBinding(EntryBinding b) {
+    return b >= EntryBinding_VitaJump && b <= EntryBinding_VitaStatusDisplay;
+}
+static Action VitaButtonBindingAction(EntryBinding b) {
+    return kVitaRemapActions[b - EntryBinding_VitaJump];
+}
+#endif
+
+// HUD / combo size options, in percent. settings.ini stores the percent; the
+// menu steps through this table.
+static const s32 kHudScaleOptions[] = { 75, 100, 125, 150, 175, 200 };
+static constexpr s32 kHudScaleOptionCount = (s32)(sizeof(kHudScaleOptions) / sizeof(kHudScaleOptions[0]));
+
+static s32 HudScalePercentToOptionIndex(s32 percent) {
+    s32 best = 0;
+    for (s32 i = 1; i < kHudScaleOptionCount; i++) {
+        if (std::abs(kHudScaleOptions[i] - percent) < std::abs(kHudScaleOptions[best] - percent)) best = i;
+    }
+    return best;
+}
+
+static bool IsHudScaleBinding(s32 b) {
+    return b == EntryBinding_HudScale || b == EntryBinding_ComboScale;
+}
+
 static s32 WrapStepValue(s32 current, s32 step, s32 lo, s32 hi, s32 dir) {
     if (lo > hi) {
         const s32 tmp = lo;
@@ -678,6 +705,8 @@ void feCustomMenuMgr::BuildPages() {
 #if MODERN_GRAPHICS && !defined(RC_PLATFORM_SWITCH) && !defined(RC_PLATFORM_VITA)
         List("FE_DSH", EntryBinding_DisplayShadowQuality, 1, 0, 4),
 #endif
+        List("FE_HUDS", EntryBinding_HudScale, 1, 0, kHudScaleOptionCount - 1),
+        List("FE_CMBS", EntryBinding_ComboScale, 1, 0, kHudScaleOptionCount - 1),
         List("FE_LNG", EntryBinding_Language, 1, 0, (s32)NumLanguages - 1),
         Button("FE_BCK", EntryEvent_Back),
                });
@@ -2151,6 +2180,7 @@ s32 feCustomMenuMgr::Invoke() {
                         if (prev.binding == EntryBinding_DisplayMsaa) {
                             m_pendingMsaaActive = false;
                         }
+                        m_pendingVitaInputActive = false;
                         m_cursor = i;
                         PlaySound(FE_SND_MENU_7);
                     }
@@ -2233,6 +2263,7 @@ void feCustomMenuMgr::SetPage(MenuPage page) {
     m_pendingResolutionActive = false;
     m_pendingScreenModeActive = false;
     m_pendingMsaaActive = false;
+    m_pendingVitaInputActive = false;
     m_scrollBarDragging = false;
     m_keyBindCaptureActive = false;
     m_keyBindCaptureBlockFrames = 0;
@@ -2420,6 +2451,7 @@ void feCustomMenuMgr::MoveCursor(s32 dir) {
         if (prev.binding == EntryBinding_DisplayMsaa) {
             m_pendingMsaaActive = false;
         }
+        m_pendingVitaInputActive = false;
     }
 }
 
@@ -2472,6 +2504,14 @@ void feCustomMenuMgr::Confirm() {
             ApplyValue(*e, m_pendingMsaaIndex);
             m_pendingMsaaActive = false;
         }
+#if defined(RC_PLATFORM_VITA)
+        else if (IsVitaButtonBinding(e->binding) && m_pendingVitaInputActive &&
+                 m_pendingVitaBinding == (s32)e->binding) {
+            ApplyValue(*e, m_pendingVitaInput);
+            m_pendingVitaInputActive = false;
+            PlaySound(FE_SND_MENU_OPEN);
+        }
+#endif
         return;
     }
 
@@ -2861,6 +2901,23 @@ void feCustomMenuMgr::Adjust(s32 dir) {
             return;
         }
 #endif
+
+#if defined(RC_PLATFORM_VITA)
+        if (IsVitaButtonBinding(e->binding)) {
+            const bool staged = m_pendingVitaInputActive && m_pendingVitaBinding == (s32)e->binding;
+            const s32 current = staged ? m_pendingVitaInput : GetBoundValue(*e);
+            m_pendingVitaInput = WrapStepValue(current, e->step, e->lo, e->hi, dir);
+            m_pendingVitaBinding = (s32)e->binding;
+            // Stepping back onto the assigned button leaves nothing to confirm.
+            m_pendingVitaInputActive = (m_pendingVitaInput != GetBoundValue(*e));
+            PlaySound(FE_SND_MENU_7);   // the bound value is unchanged, so the caller stays silent
+            return;
+        }
+#endif
+
+        // Every other list (the HUD sizes): step and apply at once.
+        const s32 v = WrapStepValue(GetBoundValue(*e), e->step, e->lo, e->hi, dir);
+        ApplyValue(*e, v);
     }
     else if (e->type == EntryType_Slider) {
         if (e->binding == EntryBinding_MusicVol ||
@@ -2896,15 +2953,6 @@ void feCustomMenuMgr::Adjust(s32 dir) {
     }
 }
 
-#if defined(RC_PLATFORM_VITA)
-static bool IsVitaButtonBinding(EntryBinding b) {
-    return b >= EntryBinding_VitaJump && b <= EntryBinding_VitaStatusDisplay;
-}
-static Action VitaButtonBindingAction(EntryBinding b) {
-    return kVitaRemapActions[b - EntryBinding_VitaJump];
-}
-#endif
-
 s32 feCustomMenuMgr::GetBoundValue(const Entry& e) const {
     switch (e.binding) {
         case EntryBinding_MusicVol: return g_sound ? (s32)g_sound->flag0 : 100;
@@ -2925,6 +2973,8 @@ s32 feCustomMenuMgr::GetBoundValue(const Entry& e) const {
         case EntryBinding_VitaStatusDisplay:
             return g_actionInput ? g_actionInput->GetVitaInput(VitaButtonBindingAction(e.binding)) : 0;
 #endif
+        case EntryBinding_HudScale: return HudScalePercentToOptionIndex(CustomHudMgr::GetHudScalePercent());
+        case EntryBinding_ComboScale: return HudScalePercentToOptionIndex(CustomHudMgr::GetComboScalePercent());
         case EntryBinding_Language: return (s32)g_customText.GetLanguage();
         case EntryBinding_DisplayResolution: return g_display ? g_display->GetResolutionIndex() : 0;
         case EntryBinding_DisplayScreenMode: return g_display ? g_display->GetScreenMode() : Display::GetDefaultScreenMode();
@@ -3010,6 +3060,12 @@ void feCustomMenuMgr::ApplyValue(const Entry& e, s32 v) {
             v = (s32)LangEnglish;
         }
         g_customText.SetLanguage((GameLanguage)v);
+    }
+    else if (e.binding == EntryBinding_HudScale) {
+        CustomHudMgr::SetHudScalePercent(kHudScaleOptions[v]);
+    }
+    else if (e.binding == EntryBinding_ComboScale) {
+        CustomHudMgr::SetComboScalePercent(kHudScaleOptions[v]);
     }
     else if (e.binding == EntryBinding_ControllerPromptStyle) {
         if (ControllerPromptManager::SetStyle(v)) {
@@ -5338,6 +5394,16 @@ void feCustomMenuMgr::RenderCurrentPage() {
                     g_textManager->PrintString(qualityText, valueScreenX, rowScreenY);
                 }
 #endif
+                else if (IsHudScaleBinding(item.binding)) {
+                    char percentText[16];
+                    snprintf(percentText, sizeof(percentText), "%d%%", (int)kHudScaleOptions[GetBoundValue(item)]);
+
+                    g_textManager->SetAlignment(TextAlign_Right);
+                    g_textManager->SetColor(selected ? selectedColor.GetRed8() : normalColor.GetRed8(),
+                                            selected ? selectedColor.GetGreen8() : normalColor.GetGreen8(),
+                                            selected ? selectedColor.GetBlue8() : normalColor.GetBlue8());
+                    g_textManager->PrintString(percentText, valueScreenX, rowScreenY);
+                }
                 else if (item.binding == EntryBinding_DisplayFrameRate) {
                     const char* frameRateToken = GetFrameRateDisplayToken(GetBoundValue(item));
                     const char* frameRateText = frameRateToken ? Localize(frameRateToken) : nullptr;
@@ -5354,7 +5420,16 @@ void feCustomMenuMgr::RenderCurrentPage() {
                 }
 #if defined(RC_PLATFORM_VITA)
                 else if (IsVitaButtonBinding(item.binding)) {
-                    const char* inputText = Localize(VitaInputToken(GetBoundValue(item)));
+                    const bool staged = selected && m_pendingVitaInputActive &&
+                                        m_pendingVitaBinding == (s32)item.binding;
+                    const char* inputName = Localize(VitaInputToken(staged ? m_pendingVitaInput : GetBoundValue(item)));
+                    // A staged choice shows in arrows until Confirm assigns it.
+                    char stagedText[64];
+                    const char* inputText = inputName;
+                    if (staged && inputName) {
+                        snprintf(stagedText, sizeof(stagedText), "< %s >", inputName);
+                        inputText = stagedText;
+                    }
 
                     if (!inputText) {
                         continue;

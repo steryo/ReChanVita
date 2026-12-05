@@ -99,6 +99,8 @@ enum EntryBinding : u8 {
 #if MODERN_GRAPHICS
     EntryBinding_DisplayShadowQuality,
 #endif
+    EntryBinding_HudScale,
+    EntryBinding_ComboScale,
 #if NEW_CHEATS
     EntryBinding_CheatAllDragons,
     EntryBinding_CheatAllLevels,
@@ -629,6 +631,13 @@ private:
     // MSAA selection is staged while focused and committed on confirm.
     bool m_pendingMsaaActive = false;
     s32 m_pendingMsaaIndex = 0;
+
+    // Vita Buttons: Left/Right stages a button for the focused action and Confirm
+    // assigns it. Assigning swaps with the action that had the button, so staging
+    // keeps a scroll through the list from reshuffling the other actions.
+    bool m_pendingVitaInputActive = false;
+    s32 m_pendingVitaInput = 0;
+    s32 m_pendingVitaBinding = 0;
 
     // Input mode tracking: when false, mouse hover is ignored until mouse moves/clicks.
     bool m_mouseInputActive = true;

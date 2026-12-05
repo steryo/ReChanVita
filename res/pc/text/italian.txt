@@ -456,6 +456,12 @@ Anti-Aliasing:
 [FE_DSH]
 Ombre dinamiche:
 
+[FE_HUDS]
+Dimensione HUD:
+
+[FE_CMBS]
+Dimensione testo combo:
+
 [FE_DSS]
 Morbidezza ombre:
 

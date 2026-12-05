@@ -456,6 +456,12 @@ Anti-Aliasing:
 [FE_DSH]
 Dynamic Shadows:
 
+[FE_HUDS]
+HUD Size:
+
+[FE_CMBS]
+Combo Text Size:
+
 [FE_DSS]
 Shadow Softness:
 

@@ -1,5 +1,28 @@
 # ReChanVita changelog
 
+## 0.5 (2026-12-06)
+
+### New
+- **HUD Size** and **Combo Text Size** (Options → Display): 75% to 200%.
+  HUD Size scales the health bars and the dragon/lives/timer card, each growing
+  from its own corner; Combo Text Size scales the hit counter. Saved in
+  `settings.ini` (`[display] hud_scale`, `combo_scale`).
+- **Custom bubble and LiveArea**: `vita/tools/make_livearea.py` turns your own
+  picture into the three LiveArea images; the README explains where to copy
+  them.
+
+### Fixed
+- **"Multiple .bin/.iso files found" with only one image in `discimage`.**
+  Hidden files counted as disc images, for example the `._<name>.bin` copies
+  macOS writes next to every file. Hidden files and files under 1 MiB are
+  skipped now. If several images remain, the one whose SYSTEM.CNF says
+  SLUS-00684 is used. The scan logs every file it considered to `rechan.log`.
+- **Vita Buttons could not be changed.** The rows had no Left/Right handling
+  and Confirm did nothing. Now Left/Right picks a button (shown as `< Square >`)
+  and Cross assigns it, swapping with the action that had it. Moving off the
+  row without Cross discards the choice, so scrolling through the list doesn't
+  reshuffle the other actions.
+
 ## 0.4 (2026-12-02)
 
 ### New

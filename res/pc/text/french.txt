@@ -456,6 +456,12 @@ Anticrenelage:
 [FE_DSH]
 Ombres dynamiques:
 
+[FE_HUDS]
+Taille du HUD:
+
+[FE_CMBS]
+Taille du texte combo:
+
 [FE_DSS]
 Douceur des ombres:
 

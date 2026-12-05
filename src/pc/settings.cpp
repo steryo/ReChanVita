@@ -13,6 +13,7 @@
 #include "extra/shadowcsm.h"
 #include "extra/controllerpromptstyle.h"
 #include "extra/fecustommenumgr.h"
+#include "extra/customhudmgr.h"
 
 #include <filesystem>
 #include <string>
@@ -404,6 +405,11 @@ static void SetShadowQualitySetting(s32 v) {
 #endif
 }
 
+static s32 GetHudScaleSetting() { return CustomHudMgr::GetHudScalePercent(); }
+static void SetHudScaleSetting(s32 v) { CustomHudMgr::SetHudScalePercent(v); }
+static s32 GetComboScaleSetting() { return CustomHudMgr::GetComboScalePercent(); }
+static void SetComboScaleSetting(s32 v) { CustomHudMgr::SetComboScalePercent(v); }
+
 static const SettingDef kSettingDefs[] = {
     { "general", "language",      0, 0, (s32)NumLanguages - 1, GetLanguageSetting,    SetLanguageSetting },
     { "audio", "music_volume",   100, 0, 100, GetMusicVolume,   SetMusicVolume },
@@ -420,6 +426,10 @@ static const SettingDef kSettingDefs[] = {
     { "display", "frame_rate",    30, 0, 120, GetFrameRateSetting,   SetFrameRateSetting },
     { "display", "msaa",           0, 0,  16, GetMsaaSetting,        SetMsaaSetting },
     { "display", "shadow_quality", 0, 0,   4, GetShadowQualitySetting, SetShadowQualitySetting },
+    { "display", "hud_scale",    100, CustomHudMgr::kMinScalePercent, CustomHudMgr::kMaxScalePercent,
+      GetHudScaleSetting, SetHudScaleSetting },
+    { "display", "combo_scale",  100, CustomHudMgr::kMinScalePercent, CustomHudMgr::kMaxScalePercent,
+      GetComboScaleSetting, SetComboScaleSetting },
 #if defined(RC_PLATFORM_VITA)
     VITA_BUTTON_SETTING("jump",           ACTION_JUMP),
     VITA_BUTTON_SETTING("punch",          ACTION_PUNCH),

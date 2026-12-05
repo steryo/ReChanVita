@@ -456,6 +456,12 @@ Anti-Aliasing:
 [FE_DSH]
 Sombras dinamicas:
 
+[FE_HUDS]
+Tamano del HUD:
+
+[FE_CMBS]
+Tamano del texto combo:
+
 [FE_DSS]
 Suavidad de sombras:
 

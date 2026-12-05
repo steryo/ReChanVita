@@ -720,6 +720,35 @@ static u8 SaturatingAddU8(u8 base, s32 add) {
     return (u8)value;
 }
 
+static s32 s_hudScalePercent = 100;
+static s32 s_comboScalePercent = 100;
+
+static s32 ClampScalePercent(s32 percent) {
+    return Clamp(percent, CustomHudMgr::kMinScalePercent, CustomHudMgr::kMaxScalePercent);
+}
+
+s32 CustomHudMgr::GetHudScalePercent() { return s_hudScalePercent; }
+void CustomHudMgr::SetHudScalePercent(s32 percent) { s_hudScalePercent = ClampScalePercent(percent); }
+s32 CustomHudMgr::GetComboScalePercent() { return s_comboScalePercent; }
+void CustomHudMgr::SetComboScalePercent(s32 percent) { s_comboScalePercent = ClampScalePercent(percent); }
+
+static f32 HudScale() { return (f32)s_hudScalePercent / 100.0f; }
+static f32 ComboScale() { return (f32)s_comboScalePercent / 100.0f; }
+
+// Scales everything drawn in its lifetime about a screen-space anchor, so a
+// card grows away from the corner (or point) it is attached to.
+struct HudScaleScope {
+    HudScaleScope(f32 scale, f32 originX, f32 originY) : active(scale != 1.0f) {
+        if (active) ScreenDraw::SetTransform(scale, originX, originY);
+    }
+    ~HudScaleScope() {
+        if (active) ScreenDraw::ResetTransform();
+    }
+    HudScaleScope(const HudScaleScope&) = delete;
+    HudScaleScope& operator=(const HudScaleScope&) = delete;
+    bool active;
+};
+
 static bool IsHubLevelActive() {
     World* world = g_game ? g_game->GetWorld() : nullptr;
     return world && world->IsCurrentLevelHub();
@@ -1519,6 +1548,7 @@ void CustomHudMgr::DrawGameplayHud(const HUD& hud) {
     }
 
     if (hud.playerHealth.IsVisible()) {
+        HudScaleScope scale(HudScale(), HudX(0.0f), HudY(0.0f));
         DrawPlayerHealthCard(hud);
     }
     else {
@@ -1563,6 +1593,7 @@ void CustomHudMgr::DrawGameplayHud(const HUD& hud) {
     // counters. The custom inventory card also contains the level timer, so
     // follow the same state for the whole card.
     if (hud.dragonShowState && (hud.visible || hud.takes.isPlaying || hud.dragon.isPlaying)) {
+        HudScaleScope scale(HudScale(), HudX(DEFAULT_SCREEN_WIDTH), HudY(0.0f));
         DrawInventoryCard(hud);
     }
 
@@ -1687,6 +1718,9 @@ static void DrawOneEnemyHealthCard(const hdHealth& health,
     const f32 barH = SCREEN_HEIGHT * kEnemyHealthBarHFromScreenH;
     const f32 barX = screenX - barW * 0.5f + shakeX;
     const f32 barY = screenY - SCREEN_HEIGHT * kEnemyHealthBarYOffsetFromScreenH + shakeY;
+
+    // Grow upward from the bar's bottom centre, away from the character's head.
+    HudScaleScope scale(HudScale(), screenX, screenY - SCREEN_HEIGHT * kEnemyHealthBarYOffsetFromScreenH + barH);
 
     if (label && label[0]) {
         char displayName[48] = {};
@@ -1998,6 +2032,8 @@ void CustomHudMgr::DrawHitsCard(const HUD& hud) {
     const f32 shakeY = GetHitTextShakeOffset(m_hitTextShakeTimer, kHitTextShakeAmpY * shakeScale, kHitTextShakePhaseY);
 
     const char* comboText = TrimLeftOrZero(hud.hits.hitsBuf);
+    // Anchor at the text's baseline so a bigger counter grows upward, clear of the head.
+    HudScaleScope scale(ComboScale(), screenX, screenY + SCREEN_SCALE_Y(10.0f));
     if (BeginHudText(GetHudTitleFontName(), 0.28f, TextAlign_Center,
         (u8)hud.hits.colorR,
         (u8)hud.hits.colorG,

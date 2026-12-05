@@ -16,6 +16,16 @@ public:
     void OnLevelLoad();
     void OnLevelUnload();
 
+    // HUD size options, in percent (100 = original size). The gameplay HUD
+    // scale covers the health bars and the inventory card; the combo scale
+    // covers the hit counter. Clamped to kMinScalePercent..kMaxScalePercent.
+    static constexpr s32 kMinScalePercent = 50;
+    static constexpr s32 kMaxScalePercent = 200;
+    static s32 GetHudScalePercent();
+    static void SetHudScalePercent(s32 percent);
+    static s32 GetComboScalePercent();
+    static void SetComboScalePercent(s32 percent);
+
     void SetDebugTallyPreviewEnabled(bool enabled);
     void SetDebugTallyPreviewValues(s32 fightScore,
                                     s32 comboScore,

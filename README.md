@@ -12,7 +12,7 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 * All rights to the original game, assets and intellectual property belong to their respective owners.
 
 <br>
-<img src="https://img.shields.io/badge/version-0.4-blue" />
+<img src="https://img.shields.io/badge/version-0.5-blue" />
 <img src="https://img.shields.io/badge/platform-PS%20Vita-lightgrey" />
 <img src="https://img.shields.io/badge/license-MIT-green" />
 </td>
@@ -23,7 +23,7 @@ the C++ reimplementation of **Jackie Chan Stuntmaster**.
 </tr>
 </table>
 
-## Status (0.4)
+## Status (0.5)
 
 * Hub and levels run at 60 FPS most of the time. Busy fights with several
   characters on screen, and Sewers areas with several animated water
@@ -74,8 +74,39 @@ display to Select. The PlayStation game never used Select.
 
 These are the defaults. **Options → Controller Settings → Vita Buttons** remaps
 every gameplay action to any face button, L, R, Select or either half of the
-rear touch panel (PS TV: L1/R1/L2/R2/L3/R3). Picking a button that another
-action uses swaps the two. On a PS TV the default for Status display is L2.
+rear touch panel (PS TV: L1/R1/L2/R2/L3/R3). On an action's row, Left/Right
+picks a button and Cross assigns it. Picking a button that another action uses
+swaps the two. On a PS TV the default for Status display is L2.
+
+## HUD size
+
+**Options → Display → HUD Size** scales the health bars and the
+dragon/lives/timer card from 75% to 200%. Each part grows from the corner it
+sits in. **Combo Text Size** scales the hit counter separately.
+
+## Custom bubble and LiveArea
+
+ReChanVita ships its own bubble icon and LiveArea art. It can't ship the
+original cover, because that artwork belongs to its rights holders. You can put
+your own picture on your console instead, for example a photo of your own game
+case:
+
+1. On a PC, convert the picture with
+   [`vita/tools/make_livearea.py`](vita/tools/make_livearea.py) (needs Python
+   and Pillow):
+   ```bash
+   python3 vita/tools/make_livearea.py my_picture.png livearea_out
+   ```
+   This writes `icon0.png` (128x128), `bg.png` (840x500) and `startup.png`
+   (280x158) as 8-bit palette PNGs. The LiveArea doesn't accept other PNG
+   formats. Pass `--icon other.png` to use a separate picture for the bubble.
+2. With VitaShell, copy them over the existing files:
+   * `icon0.png` → `ux0:app/RCHN00684/sce_sys/icon0.png`
+   * `bg.png`, `startup.png` → `ux0:app/RCHN00684/sce_sys/livearea/contents/`
+3. In VitaShell, press Triangle and choose **Refresh LiveArea**, or reboot.
+
+Installing a new ReChanVita VPK restores the default images, so copy them
+again after each update.
 
 ## Building from source
 

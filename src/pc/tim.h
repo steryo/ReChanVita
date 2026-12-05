@@ -50,6 +50,12 @@ namespace ScreenDraw {
         Batch& operator=(const Batch&) = delete;
     };
 
+    // Scales every following 2D vertex about (originX, originY), in screen
+    // pixels; text drawn through the text backend is scaled too. Used for the
+    // HUD size options. ResetTransform() (or scale 1) turns it off.
+    void SetTransform(f32 scale, f32 originX, f32 originY);
+    void ResetTransform();
+
     // Draw a texture filling the entire screen.
     void DrawFullscreen(tTexture* tex);
 
